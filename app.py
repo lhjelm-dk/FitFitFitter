@@ -14,6 +14,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime
+from io import BytesIO
 try:
     from openpyxl import Workbook
     from openpyxl.chart import ScatterChart, LineChart, BarChart, Reference, Series
@@ -34,6 +35,8 @@ from utils.fitting import (
     format_params, 
     get_param_names, 
     get_default_bounds,
+    sort_results,
+    bootstrap_ks_pvalue,
     DISTRIBUTIONS
 )
 
@@ -60,7 +63,7 @@ with st.expander("Quick Start Guide", expanded=False):
          - Your uploaded dataset is cached - use "Reload Last Data" if you refresh the page
        - **Paste Values**: Paste comma-separated values or tabular data (e.g., column from Excel)
        - **Use Test Data**: Explore the tool with the provided example dataset
-       - Ensure you have at least 10 valid (non-negative) numeric values
+       - Ensure you have at least 10 valid numeric values. Negative values are included unless you choose to leave them out
     
     2. **View Descriptive Statistics**
        - Once data is loaded, basic statistics are automatically displayed
@@ -70,7 +73,8 @@ with st.expander("Quick Start Guide", expanded=False):
     
     3. **Automatic Distribution Fitting**
        - Click "Fit Distributions" to automatically fit multiple distributions to your data
-       - Results are ranked by **Kolmogorov-Smirnov (KS) statistic** (lower = better fit)
+       - Results are ranked by **AIC** (lower = better fit); you can switch to the **Kolmogorov-Smirnov (KS) statistic**
+       - A distribution is left out if no fit gives every data point a non-zero probability
        - Review the top fits with their parameters and goodness-of-fit statistics
        - View **Q-Q plots, P-P plots, Histogram+PDF overlays, and CDF Difference plots** for visual diagnostics
        - Get **LaTeX and Excel formulas** for each fitted distribution
@@ -97,11 +101,11 @@ with st.expander("Quick Start Guide", expanded=False):
     
     The tool provides several goodness-of-fit statistics to help you evaluate distribution fits:
     
-    - **KS Statistic** (Primary ranking): Lower values = better fit. Ranks distributions automatically.
-    - **P-value**: Higher values suggest better fit. Typically p > 0.05 indicates acceptable fit.
-    - **AIC**: Lower values = better relative fit (only meaningful when comparing models on same data).
+    - **AIC** (Default ranking): Lower values = better relative fit, allowing for the number of parameters (only meaningful when comparing models on same data).
+    - **KS Statistic**: Lower values = better fit.
+    - **P-value**: p < 0.05 indicates a poor fit. A high value is not evidence of a good fit, because the parameters were fitted to the same data. Use **Calculate corrected p-value** for a value that allows for this.
     - **Chi-square Test**: Compares observed vs. expected frequencies. p ≥ 0.05 suggests good fit.
-    - **Anderson-Darling**: Available for Normal, Exponential, Logistic. Lower values = better fit.
+    - **Anderson-Darling**: Lower values = better fit, especially in the tails.
     - **Visual Diagnostics**: Q-Q and P-P plots show quantile and probability matching. CDF Difference plot shows systematic biases in cumulative probability estimation.
     
     **For detailed explanations, mathematical foundations, and interpretation guidelines**, see the **"Understanding Goodness-of-Fit Tests"** section below.
@@ -111,12 +115,12 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     st.markdown("""
     ### Overview
     
-    This section provides detailed explanations of the statistical tests used to evaluate distribution fits. The tool ranks distributions by the **Kolmogorov-Smirnov (KS) statistic**, with additional tests (AIC, Chi-square, Anderson-Darling) providing complementary information for comprehensive assessment.
+    This section provides detailed explanations of the statistical tests used to evaluate distribution fits. The tool ranks distributions by **AIC** (or, if you choose, the **Kolmogorov-Smirnov (KS) statistic**), with the other tests (Chi-square, Anderson-Darling) providing complementary information for comprehensive assessment.
     
     
     ---
     
-    ### Kolmogorov-Smirnov (KS) Test (Primary Ranking Criterion)
+    ### Kolmogorov-Smirnov (KS) Test
     
     #### Mathematical Foundation
     
@@ -132,7 +136,7 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     **Key properties**:
     - **Non-parametric**: Makes no assumptions about the underlying distribution
-    - **Distribution-free**: Critical values depend only on sample size, not the hypothesized distribution
+    - **Distribution-free**: Critical values depend only on sample size, but only if the parameters were not estimated from the same data
     - **Sensitive to all deviations**: Detects differences in location, scale, and shape
     
     #### Interpretation Guidelines
@@ -154,14 +158,17 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
       - **High p-value** (e.g., p > 0.05): Cannot reject $H_0$; data is consistent with the distribution
       - **Low p-value** (e.g., p < 0.05): Reject $H_0$; data is unlikely to come from this distribution
     
-    **Ideal outcome**: Low KS statistic + High p-value indicates strong evidence that the distribution fits the data well.
+    **Why the standard p-value is too high here**: It assumes the parameters were chosen without looking at the data. This tool fits them to the same data, so the curve is always closer than the test expects. A low p-value still means a poor fit, but a high one proves little.
     
-    #### Why KS Test is Used for Ranking
+    **Corrected p-value**: Simulates samples from the fitted distribution, refits each one, and reports how often the simulated KS statistic is at least as large as yours (a parametric bootstrap).
+    
+    #### Ranking by KS Statistic
     
     1. **Visual correspondence**: The KS statistic directly corresponds to the maximum gap you see between data points and fitted curve on the inverse CDF plot
     2. **Robustness**: Works well across different sample sizes (though critical values adjust with n)
     3. **Comparability**: Allows ranking different distributions on the same scale
     4. **No distributional assumptions**: Works for any continuous distribution
+    5. **Limitation**: Does not allow for the number of parameters, so it favours flexible distributions
     
     #### Visual Interpretation
     
@@ -179,7 +186,7 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     ---
     
-    ### Akaike Information Criterion (AIC)
+    ### Akaike Information Criterion (AIC) (Default Ranking Criterion)
     
     #### Mathematical Foundation
     
@@ -287,12 +294,7 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     #### Availability
     
-    Currently implemented for:
-    - **Normal distribution**: Tests normality
-    - **Exponential distribution**: Tests exponentiality
-    - **Logistic distribution**: Tests logistic distribution
-    
-    For other distributions, the test statistic is calculated but critical values may not be available.
+    The statistic is calculated for every fitted distribution. It shows N/A when a data point lies exactly on the edge of the fitted distribution, where it is infinite. Critical values are not given.
     
     #### Further Reading
     
@@ -370,21 +372,21 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     For reliable distribution assessment, use a multi-test approach:
     
-    1. **Primary Ranking**: Use KS statistic to rank distributions (primary criterion)
+    1. **Primary Ranking**: Use AIC to rank distributions
     2. **Visual Inspection**: Check Q-Q, P-P, and CDF Difference plots for systematic patterns
     3. **Frequency Validation**: Use Chi-square p-value to confirm histogram matching
     4. **Tail Assessment**: Use Anderson-Darling when available (especially for tail-sensitive applications)
-    5. **Model Selection**: Use AIC when comparing distributions with different parameter counts
+    5. **Absolute fit**: Check the KS statistic and the corrected p-value; AIC only compares distributions with each other
     
     **Red flags** (consider different distribution):
-    - High KS statistic (> 0.20) with low p-value
+    - High KS statistic (> 0.20) or low p-value
     - Systematic patterns in Q-Q, P-P, or CDF Difference plots
     - CDF Difference plot deviates significantly from y=0
     - Low Chi-square p-value (< 0.05)
     - Poor visual match in histogram + PDF overlay
     
     **Strong evidence for good fit**:
-    - Low KS statistic (< 0.10) with high p-value (> 0.05)
+    - Low KS statistic (< 0.10) with a corrected p-value above 0.05
     - Points align with diagonal in Q-Q and P-P plots
     - CDF Difference plot stays close to y=0 (x-axis)
     - High Chi-square p-value (≥ 0.05)
@@ -608,9 +610,7 @@ def parse_data_input(text_input, mode='comma'):
             item = item.strip()
             if item:
                 try:
-                    val = float(item)
-                    if val >= 0:  # Only non-negative values
-                        values.append(val)
+                    values.append(float(item))
                 except ValueError:
                     continue
     else:  # tabular mode
@@ -624,9 +624,7 @@ def parse_data_input(text_input, mode='comma'):
                 item = item.strip().replace(',', '')  # Remove commas that might be in numbers
                 if item:
                     try:
-                        val = float(item)
-                        if val >= 0:  # Only non-negative values
-                            values.append(val)
+                        values.append(float(item))
                     except ValueError:
                         continue
     
@@ -817,15 +815,20 @@ def interpret_ks_statistic(ks_stat):
 
 
 def interpret_p_value(p_value):
-    """Provide verbal interpretation of P-value."""
-    if p_value > 0.10:
-        return "Good fit", "Strong evidence that the data could come from this distribution."
-    elif p_value > 0.05:
-        return "Acceptable fit", "Moderate evidence that the data could come from this distribution."
-    elif p_value > 0.01:
-        return "Marginal fit", "Weak evidence - the data may not come from this distribution."
-    else:
-        return "Poor fit", "Strong evidence against the data coming from this distribution."
+    """Provide verbal interpretation of the standard KS p-value."""
+    if p_value < 0.05:
+        return "Poor fit", "The data is unlikely to come from this distribution."
+    return "Not rejected", ("Not evidence of a good fit: this p-value is too high when the parameters "
+                            "were fitted to the same data.")
+
+
+def interpret_corrected_p_value(p_value):
+    """Provide verbal interpretation of the bootstrap KS p-value."""
+    if np.isnan(p_value):
+        return "N/A", "Too many of the simulated samples could not be refitted."
+    if p_value < 0.05:
+        return "Poor fit", "The data is unlikely to come from this distribution."
+    return "Consistent with the data", "The test finds no significant mismatch. Other distributions may pass too."
 
 
 def interpret_chi2(chi2_pvalue):
@@ -851,47 +854,49 @@ def get_distribution_formula(dist_name, params, formula_type='latex'):
     from utils.fitting import format_params
     
     if formula_type == 'latex':
+        # Formulas below use y = x - loc, or z = (x - loc) / scale
+        loc = f"\\text{{loc}}={params[-2]:.4f}"
         if dist_name == 'Normal':
             return f"$f(x) = \\frac{{1}}{{\\sigma\\sqrt{{2\\pi}}}} e^{{-\\frac{{(x-\\mu)^2}}{{2\\sigma^2}}}}$ where $\\mu={params[0]:.4f}$, $\\sigma={params[1]:.4f}$"
         elif dist_name == 'Lognormal':
             mu_log_val = np.log(params[2]) if params[2] > 0 else 0
-            return f"$f(x) = \\frac{{1}}{{xs\\sqrt{{2\\pi}}}} e^{{-\\frac{{(\\ln x - \\mu)^2}}{{2s^2}}}}$ where $s={params[0]:.4f}$, $\\mu=\\ln(\\text{{scale}})={mu_log_val:.4f}$"
+            return f"$f(x) = \\frac{{1}}{{ys\\sqrt{{2\\pi}}}} e^{{-\\frac{{(\\ln y - \\mu)^2}}{{2s^2}}}}$ with $y=x-\\text{{loc}}$, where $s={params[0]:.4f}$, $\\mu=\\ln(\\text{{scale}})={mu_log_val:.4f}$, ${loc}$"
         elif dist_name == 'Exponential':
             lambda_val = 1/params[1] if params[1] > 0 else 0
             return f"$f(x) = \\lambda e^{{-\\lambda(x-\\text{{loc}})}}$ where $\\lambda={lambda_val:.4f}$ (rate), loc={params[0]:.4f}"
         elif dist_name == 'Gamma':
             beta_val = 1/params[2] if params[2] > 0 else 0
-            return f"$f(x) = \\frac{{\\beta^{{\\alpha}}}}{{\\Gamma(\\alpha)}} x^{{\\alpha-1}} e^{{-\\beta x}}$ where $\\alpha={params[0]:.4f}$, $\\beta=1/\\text{{scale}}={beta_val:.4f}$"
+            return f"$f(x) = \\frac{{\\beta^{{\\alpha}}}}{{\\Gamma(\\alpha)}} y^{{\\alpha-1}} e^{{-\\beta y}}$ with $y=x-\\text{{loc}}$, where $\\alpha={params[0]:.4f}$, $\\beta=1/\\text{{scale}}={beta_val:.4f}$, ${loc}$"
         elif dist_name == 'Beta':
-            return f"$f(x) = \\frac{{x^{{\\alpha-1}}(1-x)^{{\\beta-1}}}}{{B(\\alpha,\\beta)}}$ where $\\alpha={params[0]:.4f}$, $\\beta={params[1]:.4f}$"
+            return f"$f(x) = \\frac{{z^{{\\alpha-1}}(1-z)^{{\\beta-1}}}}{{s\\,B(\\alpha,\\beta)}}$ with $z=(x-\\text{{loc}})/s$, where $\\alpha={params[0]:.4f}$, $\\beta={params[1]:.4f}$, ${loc}$, $s={params[3]:.4f}$"
         elif dist_name == 'Weibull (minimum)':
-            return f"$f(x) = \\frac{{c}}{{\\lambda}} \\left(\\frac{{x}}{{\\lambda}}\\right)^{{c-1}} e^{{-(x/\\lambda)^c}}$ where $c={params[0]:.4f}$, $\\lambda={params[2]:.4f}$"
+            return f"$f(x) = \\frac{{c}}{{\\lambda}} \\left(\\frac{{y}}{{\\lambda}}\\right)^{{c-1}} e^{{-(y/\\lambda)^c}}$ with $y=x-\\text{{loc}}$, where $c={params[0]:.4f}$, $\\lambda={params[2]:.4f}$, ${loc}$"
         elif dist_name == 'Logistic':
             return f"$f(x) = \\frac{{e^{{-(x-\\mu)/s}}}}{{s(1+e^{{-(x-\\mu)/s}})^2}}$ where $\\mu={params[0]:.4f}$, $s={params[1]:.4f}$"
         elif dist_name == 'Uniform':
             return f"$f(x) = \\frac{{1}}{{b-a}}$ for $a \\leq x \\leq b$ where $a={params[0]:.4f}$, $b={params[0]+params[1]:.4f}$"
         elif dist_name == 'Inverse Gaussian':
-            return f"$f(x) = \\sqrt{{\\frac{{\\mu}}{{2\\pi x^3}}}} e^{{-\\frac{{\\mu(x-\\mu)^2}}{{2\\mu^2 x}}}}$ where $\\mu={params[0]:.4f}$"
+            return f"$f(x) = \\frac{{1}}{{s\\sqrt{{2\\pi z^3}}}} e^{{-\\frac{{(z-\\mu)^2}}{{2\\mu^2 z}}}}$ with $z=(x-\\text{{loc}})/s$, where $\\mu={params[0]:.4f}$, ${loc}$, $s={params[2]:.4f}$"
         elif dist_name == 'Burr':
-            return f"$f(x) = \\frac{{cd}}{{x}} \\left(\\frac{{x/\\beta}}{{1+(x/\\beta)^c}}\\right)^{{d+1}}$ where $c={params[0]:.4f}$, $d={params[1]:.4f}$, $\\beta={params[3]:.4f}$"
+            return f"$f(x) = \\frac{{cd}}{{s}} z^{{-c-1}} \\left(1+z^{{-c}}\\right)^{{-d-1}}$ with $z=(x-\\text{{loc}})/s$, where $c={params[0]:.4f}$, $d={params[1]:.4f}$, ${loc}$, $s={params[3]:.4f}$"
         elif dist_name == 'Rayleigh':
-            return f"$f(x) = \\frac{{x}}{{s^2}} e^{{-x^2/(2s^2)}}$ where $s={params[1]:.4f}$, loc={params[0]:.4f}"
+            return f"$f(x) = \\frac{{y}}{{s^2}} e^{{-y^2/(2s^2)}}$ with $y=x-\\text{{loc}}$, where $s={params[1]:.4f}$, ${loc}$"
         elif dist_name == 'Nakagami':
             nu_val = params[0]
-            omega_val = params[2]
-            return f"$f(x) = \\frac{{2\\nu^{{\\nu}}}}{{\\Gamma(\\nu)\\Omega^{{\\nu}}}} x^{{2\\nu-1}} e^{{-\\nu x^2/\\Omega}}$ where $\\nu={nu_val:.4f}$, $\\Omega={omega_val:.4f}$, loc={params[1]:.4f}"
+            omega_val = params[2] ** 2
+            return f"$f(x) = \\frac{{2\\nu^{{\\nu}}}}{{\\Gamma(\\nu)\\Omega^{{\\nu}}}} y^{{2\\nu-1}} e^{{-\\nu y^2/\\Omega}}$ with $y=x-\\text{{loc}}$, where $\\nu={nu_val:.4f}$, $\\Omega=\\text{{scale}}^2={omega_val:.4f}$, ${loc}$"
         elif dist_name == 'Laplace':
             return f"$f(x) = \\frac{{1}}{{2b}} e^{{-|x-\\mu|/b}}$ where $\\mu={params[0]:.4f}$, $b={params[1]:.4f}$"
         elif dist_name == 'Gumbel (Right)':
             return f"$f(x) = \\frac{{1}}{{s}} e^{{-(x-\\mu)/s}} e^{{-e^{{-(x-\\mu)/s}}}}$ where $\\mu={params[0]:.4f}$, $s={params[1]:.4f}$"
         elif dist_name == 'Log-Logistic':
-            return f"$f(x) = \\frac{{(c/s)(x/s)^{{c-1}}}}{{(1+(x/s)^c)^2}}$ where $c={params[0]:.4f}$, $s={params[2]:.4f}$, loc={params[1]:.4f}"
+            return f"$f(x) = \\frac{{(c/s)(y/s)^{{c-1}}}}{{(1+(y/s)^c)^2}}$ with $y=x-\\text{{loc}}$, where $c={params[0]:.4f}$, $s={params[2]:.4f}$, ${loc}$"
         elif dist_name == 'Cauchy':
             return f"$f(x) = \\frac{{1}}{{\\pi s \\left[1 + \\left(\\frac{{x-\\mu}}{{s}}\\right)^2\\right]}}$ where $\\mu={params[0]:.4f}$, $s={params[1]:.4f}$"
         elif dist_name == 'Half-Normal':
-            return f"$f(x) = \\frac{{\\sqrt{{2}}}}{{s\\sqrt{{\\pi}}}} e^{{-x^2/(2s^2)}}$ where $s={params[1]:.4f}$, loc={params[0]:.4f}"
+            return f"$f(x) = \\frac{{\\sqrt{{2}}}}{{s\\sqrt{{\\pi}}}} e^{{-y^2/(2s^2)}}$ with $y=x-\\text{{loc}}$, where $s={params[1]:.4f}$, ${loc}$"
         elif dist_name == 'Maxwell':
-            return f"$f(x) = \\sqrt{{\\frac{{2}}{{\\pi}}}} \\frac{{x^2}}{{s^3}} e^{{-x^2/(2s^2)}}$ where $s={params[1]:.4f}$, loc={params[0]:.4f}"
+            return f"$f(x) = \\sqrt{{\\frac{{2}}{{\\pi}}}} \\frac{{y^2}}{{s^3}} e^{{-y^2/(2s^2)}}$ with $y=x-\\text{{loc}}$, where $s={params[1]:.4f}$, ${loc}$"
         elif dist_name == 'Generalized Pareto':
             if params[0] != 0:
                 return f"$f(x) = \\frac{{1}}{{s}} \\left(1 + c\\frac{{x-\\mu}}{{s}}\\right)^{{-1-1/c}}$ where $c={params[0]:.4f}$, $\\mu={params[1]:.4f}$, $s={params[2]:.4f}$"
@@ -904,20 +909,21 @@ def get_distribution_formula(dist_name, params, formula_type='latex'):
         else:
             return f"PDF formula for {dist_name} (parameters: {format_params(dist_name, params)})"
     else:  # Excel
+        # Excel applies a leading minus before ^, so -(a)^2 must be written -((a)^2)
         if dist_name == 'Normal':
             return f"=NORM.DIST(x, {params[0]:.6f}, {params[1]:.6f}, FALSE)"
         elif dist_name == 'Lognormal':
             # Excel LOGNORM.DIST uses mean and std of log(x), not shape
             mu_log = np.log(params[2]) if params[2] > 0 else 0
             sigma_log = params[0] if params[0] > 0 else 1
-            return f"=LOGNORM.DIST(x, {mu_log:.6f}, {sigma_log:.6f}, FALSE)"
+            return f"=LOGNORM.DIST(x-({params[1]:.6f}), {mu_log:.6f}, {sigma_log:.6f}, FALSE)"
         elif dist_name == 'Exponential':
             if params[1] > 0:
                 return f"=EXPON.DIST(x-{params[0]:.6f}, {1/params[1]:.6f}, FALSE)"
             else:
                 return "N/A"
         elif dist_name == 'Gamma':
-            return f"=GAMMA.DIST(x, {params[0]:.6f}, {params[2]:.6f}, FALSE)"
+            return f"=GAMMA.DIST(x-({params[1]:.6f}), {params[0]:.6f}, {params[2]:.6f}, FALSE)"
         elif dist_name == 'Beta':
             # Excel BETA.DIST assumes scale [0,1], needs adjustment
             if params[3] > 0:
@@ -927,8 +933,8 @@ def get_distribution_formula(dist_name, params, formula_type='latex'):
         elif dist_name == 'Weibull (minimum)':
             return f"=WEIBULL.DIST(x-{params[1]:.6f}, {params[0]:.6f}, {params[2]:.6f}, FALSE)"
         elif dist_name == 'Logistic':
-            # No direct Excel function, approximate with normalized formula
-            return f"Excel: Use VBA or approximate with =EXP(-(x-{params[0]:.6f})/{params[1]:.6f})/({params[1]:.6f}*(1+EXP(-(x-{params[0]:.6f})/{params[1]:.6f}))^2)"
+            # No direct Excel function, but can use formula
+            return f"=EXP(-(x-{params[0]:.6f})/{params[1]:.6f})/({params[1]:.6f}*(1+EXP(-(x-{params[0]:.6f})/{params[1]:.6f}))^2)"
         elif dist_name == 'Uniform':
             return f"=IF(AND(x>={params[0]:.6f}, x<={params[0]+params[1]:.6f}), 1/{params[1]:.6f}, 0)"
         elif dist_name == 'Inverse Gaussian':
@@ -939,34 +945,34 @@ def get_distribution_formula(dist_name, params, formula_type='latex'):
             return f"Excel: No direct function. Use VBA or specialized add-ins"
         elif dist_name == 'Rayleigh':
             # No direct Excel function, but can use formula
-            return f"Excel: =((x-{params[0]:.6f})/{params[1]:.6f}^2)*EXP(-((x-{params[0]:.6f})/{params[1]:.6f})^2/2)"
+            return f"=((x-{params[0]:.6f})/{params[1]:.6f}^2)*EXP(-(((x-{params[0]:.6f})/{params[1]:.6f})^2)/2)"
         elif dist_name == 'Nakagami':
             # No direct Excel function
             return f"Excel: No direct function. Use VBA or approximate with GAMMA.DIST"
         elif dist_name == 'Laplace':
             # No direct Excel function
-            return f"Excel: =EXP(-ABS(x-{params[0]:.6f})/{params[1]:.6f})/(2*{params[1]:.6f})"
+            return f"=EXP(-ABS(x-{params[0]:.6f})/{params[1]:.6f})/(2*{params[1]:.6f})"
         elif dist_name == 'Gumbel (Right)':
             # No direct Excel function
-            return f"Excel: =(1/{params[1]:.6f})*EXP(-(x-{params[0]:.6f})/{params[1]:.6f})*EXP(-EXP(-(x-{params[0]:.6f})/{params[1]:.6f}))"
+            return f"=(1/{params[1]:.6f})*EXP(-(x-{params[0]:.6f})/{params[1]:.6f})*EXP(-EXP(-(x-{params[0]:.6f})/{params[1]:.6f}))"
         elif dist_name == 'Log-Logistic':
-            # Excel uses LOGNORM.INV but not exactly same - approximate
-            return f"Excel: Use VBA or approximate with =(({params[0]:.6f}/{params[2]:.6f})*((x-{params[1]:.6f})/{params[2]:.6f})^({params[0]:.6f}-1))/(1+((x-{params[1]:.6f})/{params[2]:.6f})^{params[0]:.6f})^2"
+            # No direct Excel function, but can use formula
+            return f"=(({params[0]:.6f}/{params[2]:.6f})*((x-{params[1]:.6f})/{params[2]:.6f})^({params[0]:.6f}-1))/(1+((x-{params[1]:.6f})/{params[2]:.6f})^{params[0]:.6f})^2"
         elif dist_name == 'Cauchy':
             # No direct Excel function
-            return f"Excel: =1/(PI()*{params[1]:.6f}*(1+((x-{params[0]:.6f})/{params[1]:.6f})^2))"
+            return f"=1/(PI()*{params[1]:.6f}*(1+((x-{params[0]:.6f})/{params[1]:.6f})^2))"
         elif dist_name == 'Half-Normal':
             # No direct Excel function
-            return f"Excel: =SQRT(2)/({params[1]:.6f}*SQRT(PI()))*EXP(-(x-{params[0]:.6f})^2/(2*{params[1]:.6f}^2))"
+            return f"=SQRT(2)/({params[1]:.6f}*SQRT(PI()))*EXP(-((x-{params[0]:.6f})^2)/(2*{params[1]:.6f}^2))"
         elif dist_name == 'Maxwell':
             # No direct Excel function
-            return f"Excel: =SQRT(2/PI())*((x-{params[0]:.6f})^2)/({params[1]:.6f}^3)*EXP(-(x-{params[0]:.6f})^2/(2*{params[1]:.6f}^2))"
+            return f"=SQRT(2/PI())*((x-{params[0]:.6f})^2)/({params[1]:.6f}^3)*EXP(-((x-{params[0]:.6f})^2)/(2*{params[1]:.6f}^2))"
         elif dist_name == 'Generalized Pareto':
             # No direct Excel function
             if params[0] != 0:
-                return f"Excel: =(1/{params[2]:.6f})*(1+{params[0]:.6f}*(x-{params[1]:.6f})/{params[2]:.6f})^(-1-1/{params[0]:.6f})"
+                return f"=(1/{params[2]:.6f})*(1+{params[0]:.6f}*(x-{params[1]:.6f})/{params[2]:.6f})^(-1-1/{params[0]:.6f})"
             else:
-                return f"Excel: =(1/{params[2]:.6f})*EXP(-(x-{params[1]:.6f})/{params[2]:.6f})"
+                return f"=(1/{params[2]:.6f})*EXP(-(x-{params[1]:.6f})/{params[2]:.6f})"
         elif dist_name == 'Johnson SU':
             # No direct Excel function
             return f"Excel: No direct function. Use VBA or specialized add-ins"
@@ -1059,8 +1065,9 @@ def plot_histogram_pdf_overlay(data, dist_func, params, dist_name, n_bins=50):
         
         # Calculate PDF
         pdf_values = dist_func.pdf(x_range, *params)
-        pdf_values = pdf_values[np.isfinite(pdf_values)]
-        x_range = x_range[np.isfinite(pdf_values)]
+        finite = np.isfinite(pdf_values)
+        pdf_values = pdf_values[finite]
+        x_range = x_range[finite]
         
         fig, ax = plt.subplots(figsize=(8, 6))
         
@@ -1079,6 +1086,45 @@ def plot_histogram_pdf_overlay(data, dist_func, params, dist_name, n_bins=50):
         return fig
     except Exception as e:
         return None
+
+
+DIAGNOSTIC_PLOTS = {
+    'Q-Q plot': 'plot_qq_plot',
+    'P-P plot': 'plot_pp_plot',
+    'Histogram+PDF plot': 'plot_histogram_pdf_overlay',
+    'CDF Difference plot': 'plot_cdf_difference',
+}
+
+
+@st.cache_data(max_entries=400, show_spinner=False)
+def diagnostic_png(kind, data, dist_name, params):
+    """Draw one diagnostic plot as PNG bytes. Cached, so a rerun does not redraw it."""
+    dist_func = next(d['func'] for d in DISTRIBUTIONS if d['name'] == dist_name)
+    fig = globals()[DIAGNOSTIC_PLOTS[kind]](data, dist_func, params, dist_name)
+    if fig is None:
+        return None
+    png = BytesIO()
+    fig.savefig(png, format='png', dpi=110)
+    plt.close(fig)
+    return png.getvalue()
+
+
+def log_axis_start(data, x_min):
+    """Smallest positive x for a log axis, or None if no data is positive."""
+    if x_min > 0:
+        return x_min
+    positive = data[data > 0]
+    return np.min(positive) if len(positive) > 0 else None
+
+
+def set_log_x_axis(fig, x_min, x_max):
+    """Give a Plotly figure a log x-axis. Its range and annotations need log10 values."""
+    fig.update_xaxes(type="log", range=[np.log10(x_min), np.log10(x_max)])
+    for annotation in fig.layout.annotations:
+        if annotation.x is not None and annotation.x > 0:
+            annotation.x = np.log10(annotation.x)
+        else:
+            annotation.visible = False
 
 
 def create_excel_export(data, results, stats_dict, num_distributions=10, include_diagnostics=True):
@@ -1273,6 +1319,10 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
             # Handle strings (distribution name, parameters)
             if isinstance(value, str):
                 cell.value = value
+                if value.startswith('='):
+                    # Keep the formula as text: x has to be replaced before Excel can use it
+                    cell.data_type = 's'
+                    cell.quotePrefix = True
             # Handle numeric values
             elif isinstance(value, (int, float)):
                 if not np.isnan(value):
@@ -1456,6 +1506,9 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
     curves_sheet.column_dimensions['B'].width = 15
     
     # ========== STATISTICS SHEET ==========
+    def number_or_na(value):
+        return float(value) if np.isfinite(value) else 'N/A'
+    
     stats_sheet['A1'] = "Distribution"
     stats_sheet['B1'] = "KS Statistic"
     stats_sheet['C1'] = "P-value"
@@ -1472,12 +1525,12 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
     row = 2
     for result in top_results:
         stats_sheet.cell(row=row, column=1, value=result['name'])
-        stats_sheet.cell(row=row, column=2, value=result.get('ks_stat', np.nan))
-        stats_sheet.cell(row=row, column=3, value=result.get('p_value', np.nan))
-        stats_sheet.cell(row=row, column=4, value=result.get('aic', np.nan))
-        stats_sheet.cell(row=row, column=5, value=result.get('chi2_stat', np.nan))
-        stats_sheet.cell(row=row, column=6, value=result.get('chi2_pvalue', np.nan))
-        stats_sheet.cell(row=row, column=7, value=result.get('ad_stat', np.nan))
+        stats_sheet.cell(row=row, column=2, value=number_or_na(result.get('ks_stat', np.nan)))
+        stats_sheet.cell(row=row, column=3, value=number_or_na(result.get('p_value', np.nan)))
+        stats_sheet.cell(row=row, column=4, value=number_or_na(result.get('aic', np.nan)))
+        stats_sheet.cell(row=row, column=5, value=number_or_na(result.get('chi2_stat', np.nan)))
+        stats_sheet.cell(row=row, column=6, value=number_or_na(result.get('chi2_pvalue', np.nan)))
+        stats_sheet.cell(row=row, column=7, value=number_or_na(result.get('ad_stat', np.nan)))
         
         for col in range(1, 8):
             cell = stats_sheet.cell(row=row, column=col)
@@ -1586,8 +1639,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
             raise ValueError("Insufficient data for chart creation")
         
         # Prepare chart data in Charts sheet for better organization
-        # Limit data points for charts (Excel can be slow with too many points)
-        max_chart_points = min(300, len(x_range))
+        max_chart_points = len(x_range)
         
         # Calculate empirical CDF at x_range points
         sorted_data = np.sort(data)
@@ -1848,7 +1900,6 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
         pass
     
     # Save to bytes
-    from io import BytesIO
     output = BytesIO()
     wb.save(output)
     output.seek(0)
@@ -1902,6 +1953,13 @@ def plot_multiple_distributions_plotly(data, results_list, log_scale=False, x_mi
         x_min = sorted_data[0]
     if x_max is None:
         x_max = sorted_data[-1]
+    if log_scale:
+        log_start = log_axis_start(sorted_data, x_min)
+        if log_start is None or log_start >= x_max:
+            st.warning("A log scale needs positive values. Showing a linear axis.")
+            log_scale = False
+        else:
+            x_min = log_start
     
     # Empirical inverse CDF: 1 - (i/n)
     empirical_y = 1 - np.arange(1, n + 1) / n
@@ -1935,7 +1993,7 @@ def plot_multiple_distributions_plotly(data, results_list, log_scale=False, x_mi
     plotly_dash_styles = ['solid', 'dash', 'dot', 'dashdot', 'longdash', 'longdashdot']
     line_styles = (plotly_dash_styles * ((num_to_plot // len(plotly_dash_styles)) + 1))[:num_to_plot]
     
-    x_plot = np.linspace(x_min, x_max, 500)
+    x_plot = np.geomspace(x_min, x_max, 500) if log_scale else np.linspace(x_min, x_max, 500)
     
     # Plot PDF FIRST (so it appears in the back) for best fit (rank 1)
     # Make it exactly like the manual fit plot
@@ -2102,7 +2160,7 @@ def plot_multiple_distributions_plotly(data, results_list, log_scale=False, x_mi
     )
     
     if log_scale:
-        fig.update_xaxis(type="log")
+        set_log_x_axis(fig, x_min, x_max)
     
     return fig
 
@@ -2449,7 +2507,7 @@ with st.sidebar:
             with col1:
                 pass  # Spacer
             with col2:
-                if st.button("Reload Last Data", key="reload_last", use_container_width=True):
+                if st.button("Reload Last Data", key="reload_last", width="stretch"):
                     st.session_state['reload_requested'] = True
         
         uploaded_file = st.file_uploader(
@@ -2498,7 +2556,7 @@ with st.sidebar:
                 
                 # Show preview
                 st.subheader("File Preview")
-                st.dataframe(df.head(10), use_container_width=True)
+                st.dataframe(df.head(10), width="stretch")
                 st.caption(f"Total rows: {len(df)}, Total columns: {len(df.columns)}")
                 
                 # Smart column detection
@@ -2600,13 +2658,30 @@ with st.sidebar:
     
     # Validate data
     if data_input is not None:
-        # Filter non-numeric and negative values
-        data_input = data_input[np.isfinite(data_input) & (data_input >= 0)]
+        data_input = data_input[np.isfinite(data_input)]
+        
+        # Negative values are valid data, but can also be missing-value codes (e.g. -999)
+        n_negative = int(np.sum(data_input < 0))
+        if n_negative > 0:
+            if st.checkbox(
+                f"Leave out negative values ({n_negative} found)",
+                value=False,
+                key="drop_negative",
+                help="Tick this if negative values are missing-value codes such as -999"
+            ):
+                data_input = data_input[data_input >= 0]
+            else:
+                st.info(f"{n_negative} negative values are included in the analysis")
         
         if len(data_input) < 10:
             st.error("Need at least 10 valid entries to proceed")
             st.session_state.data_valid = False
         else:
+            if not np.array_equal(st.session_state.data, data_input):
+                # Fits and slider positions belong to the previous data
+                for key in list(st.session_state.keys()):
+                    if key in ('fit_results', 'num_distributions_to_show') or key.startswith(('slider_', 'number_')):
+                        del st.session_state[key]
             st.session_state.data = data_input
             st.session_state.data_valid = True
             st.info(f"{len(data_input)} valid data points ready")
@@ -2717,12 +2792,23 @@ if st.session_state.data_valid and st.session_state.data is not None:
             if results:
                 st.session_state.fit_results = results
                 st.success(f"Fitted {len(results)} distributions")
+                fitted = {result['name'] for result in results}
+                left_out = [d['name'] for d in DISTRIBUTIONS if d['name'] not in fitted]
+                if left_out:
+                    st.warning(f"Left out, because no fit covers all the data: {', '.join(left_out)}")
             else:
                 st.error("Failed to fit any distributions")
     
     # Display ranking results
     if 'fit_results' in st.session_state:
-        results = st.session_state.fit_results
+        rank_by = st.radio(
+            "Rank by",
+            ["AIC", "KS statistic"],
+            horizontal=True,
+            key="rank_by",
+            help="AIC allows for the number of parameters. The KS statistic does not, so it favours flexible distributions."
+        )
+        results = sort_results(st.session_state.fit_results, rank_by)
         
         # Number of distributions to show selector
         max_results = len(results)
@@ -2761,10 +2847,10 @@ if st.session_state.data_valid and st.session_state.data is not None:
         fig_plotly = plot_multiple_distributions_plotly(data, results, log_scale=log_scale, 
                                                         x_min=x_min_best, x_max=x_max_best, n_bins=n_bins_best,
                                                         num_distributions=num_distributions)
-        st.plotly_chart(fig_plotly, use_container_width=True)
+        st.plotly_chart(fig_plotly, width="stretch")
         
         # Detailed ranking results table
-        st.subheader("Detailed Results (ranked by KS statistic)")
+        st.subheader(f"Detailed Results (ranked by {rank_by})")
         
         # Excel Export Button
         st.markdown("---")
@@ -2772,40 +2858,22 @@ if st.session_state.data_valid and st.session_state.data is not None:
             # Beta notice
             st.info("**Note:** Excel export feature is currently in **BETA**. Charts may not display correctly in all Excel versions. All data is available in the exported file for manual chart creation if needed.")
             
-            try:
-                # Get descriptive statistics
-                stats_dict = calculate_statistics(data)
-                
-                # Generate Excel file
-                excel_bytes = create_excel_export(
-                    data, 
-                    results, 
-                    stats_dict, 
-                    num_distributions=num_distributions,
-                    include_diagnostics=True
+            col_exp1, col_exp2 = st.columns([1, 4])
+            with col_exp1:
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                # The file is built on click. The defaults keep the values shown now.
+                st.download_button(
+                    label="Download Excel Report (BETA)",
+                    data=lambda data=data, results=results, stats_dict=stats_dict, n=num_distributions:
+                        create_excel_export(data, results, stats_dict, num_distributions=n),
+                    file_name=f"FitFitFitter_Report_{timestamp}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    help="Download comprehensive Excel report with all data, statistics, and fitted curves. Note: This feature is in BETA.",
+                    type="primary",
+                    width="stretch"
                 )
-                
-                if excel_bytes:
-                    col_exp1, col_exp2 = st.columns([1, 4])
-                    with col_exp1:
-                        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                        filename = f"FitFitFitter_Report_{timestamp}.xlsx"
-                        st.download_button(
-                            label="Download Excel Report (BETA)",
-                            data=excel_bytes,
-                            file_name=filename,
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            help="Download comprehensive Excel report with all data, statistics, and fitted curves. Note: This feature is in BETA.",
-                            type="primary",
-                            use_container_width=True
-                        )
-                    with col_exp2:
-                        st.caption("Export includes: Report summary, raw data, fitted curves, statistics, and quantiles. All data is formatted and ready for Excel charts. **BETA**: Charts may require manual creation in some Excel versions.")
-                else:
-                    st.error("Failed to generate Excel export. Please check the data and try again.")
-            except Exception as e:
-                st.error(f"Error generating Excel export: {str(e)}")
-                st.exception(e)
+            with col_exp2:
+                st.caption("Export includes: Report summary, raw data, fitted curves, statistics, and quantiles. All data is formatted and ready for Excel charts. **BETA**: Charts may require manual creation in some Excel versions.")
         else:
             st.warning("Excel export requires openpyxl. Install with: pip install openpyxl")
         
@@ -2827,6 +2895,16 @@ if st.session_state.data_valid and st.session_state.data is not None:
                     st.caption(f"**{ks_label}**: {ks_desc}")
                     st.write(f"**P-value:** {result['p_value']:.6f}")
                     st.caption(f"**{p_label}**: {p_desc}")
+                    
+                    # Corrected p-value, on request because it refits many times
+                    if st.button("Calculate corrected p-value", key=f"bootstrap_{result['name']}",
+                                 help="Simulates 199 samples from this fit and refits each one. Takes up to about 10 seconds."):
+                        with st.spinner("Refitting simulated samples..."):
+                            result['p_corrected'] = bootstrap_ks_pvalue(data, result['dist_func'], result['params'])
+                    if 'p_corrected' in result:
+                        pc_label, pc_desc = interpret_corrected_p_value(result['p_corrected'])
+                        st.write(f"**Corrected P-value:** {result['p_corrected']:.3f}")
+                        st.caption(f"**{pc_label}**: {pc_desc}")
                 
                 with col2:
                     # Display AIC with interpretation
@@ -2879,36 +2957,14 @@ if st.session_state.data_valid and st.session_state.data is not None:
                 params = result['params']
                 dist_name = result['name']
                 
-                diag_col1, diag_col2 = st.columns(2)
-                diag_col3, diag_col4 = st.columns(2)
-                
-                with diag_col1:
-                    fig_qq = plot_qq_plot(data, dist_func, params, dist_name)
-                    if fig_qq:
-                        st.pyplot(fig_qq)
-                    else:
-                        st.info("Q-Q plot not available")
-                
-                with diag_col2:
-                    fig_pp = plot_pp_plot(data, dist_func, params, dist_name)
-                    if fig_pp:
-                        st.pyplot(fig_pp)
-                    else:
-                        st.info("P-P plot not available")
-                
-                with diag_col3:
-                    fig_hist = plot_histogram_pdf_overlay(data, dist_func, params, dist_name, n_bins=50)
-                    if fig_hist:
-                        st.pyplot(fig_hist)
-                    else:
-                        st.info("Histogram+PDF plot not available")
-                
-                with diag_col4:
-                    fig_cdf_diff = plot_cdf_difference(data, dist_func, params, dist_name)
-                    if fig_cdf_diff:
-                        st.pyplot(fig_cdf_diff)
-                    else:
-                        st.info("CDF Difference plot not available")
+                diag_cols = [*st.columns(2), *st.columns(2)]
+                for diag_col, kind in zip(diag_cols, DIAGNOSTIC_PLOTS):
+                    with diag_col:
+                        png = diagnostic_png(kind, data, dist_name, params)
+                        if png:
+                            st.image(png, width="stretch")
+                        else:
+                            st.info(f"{kind} not available")
                 
                 # Formula Section
                 st.markdown("---")
@@ -2929,7 +2985,7 @@ if st.session_state.data_valid and st.session_state.data is not None:
                 
                 st.caption("""
                 **How to Use in Excel:** Copy the Excel formula above, replace 'x' with your cell reference (e.g., A1), and paste into a cell to get the PDF value. 
-                Note: For Lognormal, Excel uses μ and σ from log(x). For Beta, the formula includes scaling. Some distributions may require adjustments.
+                Note: For Lognormal, Excel uses μ and σ of the logarithm. The formulas include the fitted location and scale.
                 """)
         
         # Separator
@@ -3018,7 +3074,6 @@ if st.session_state.data_valid and st.session_state.data is not None:
                 # This is the primary control - it can accept values outside the slider range
                 manual_value = st.number_input(
                     f"{param_name}",
-                    value=float(current_val),
                     step=float((max_val - min_val) / 200) if (max_val - min_val) > 0 else 0.01,
                     format="%.6f",
                     key=number_input_key,
@@ -3064,6 +3119,13 @@ if st.session_state.data_valid and st.session_state.data is not None:
             x_min_manual = sorted_data_manual[0]
         if x_max_manual is None:
             x_max_manual = sorted_data_manual[-1]
+        if log_scale_manual:
+            log_start = log_axis_start(sorted_data_manual, x_min_manual)
+            if log_start is None or log_start >= x_max_manual:
+                st.warning("A log scale needs positive values. Showing a linear axis.")
+                log_scale_manual = False
+            else:
+                x_min_manual = log_start
         
         # Calculate histogram
         empirical_y_manual = 1 - np.arange(1, len(sorted_data_manual) + 1) / len(sorted_data_manual)
@@ -3079,7 +3141,7 @@ if st.session_state.data_valid and st.session_state.data is not None:
         if max_hist_val_manual > 0:
             hist_scaled_manual = hist_counts_manual / max_hist_val_manual * max_cdf_val_manual * 0.5
         
-        x_plot_manual = np.linspace(x_min_manual, x_max_manual, 500)
+        x_plot_manual = (np.geomspace if log_scale_manual else np.linspace)(x_min_manual, x_max_manual, 500)
         model_y_manual = 1 - selected_dist.cdf(x_plot_manual, *param_values)
         percentile_manual = (1 - model_y_manual) * 100
         
@@ -3216,9 +3278,9 @@ if st.session_state.data_valid and st.session_state.data is not None:
         )
         
         if log_scale_manual:
-            fig_plotly_manual.update_xaxis(type="log")
+            set_log_x_axis(fig_plotly_manual, x_min_manual, x_max_manual)
         
-        st.plotly_chart(fig_plotly_manual, use_container_width=True)
+        st.plotly_chart(fig_plotly_manual, width="stretch")
     except Exception as e:
         st.warning(f"Could not create interactive plot: {e}")
     
