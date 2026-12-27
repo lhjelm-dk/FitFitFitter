@@ -2,9 +2,10 @@
 Distribution fitting and ranking utilities for fitfitfit
 """
 
+import warnings
+
 import numpy as np
 from scipy import stats
-import pandas as pd
 
 
 # List of distributions to fit
@@ -36,102 +37,206 @@ DISTRIBUTIONS = [
 ]
 
 
+# Shapes to start the optimiser from. SciPy's own start can end in a poor local
+# optimum, or in a fit that gives some of the data zero probability.
+# Distributions not listed here use loc and scale only.
+SHAPE_STARTS = {
+    'Lognormal': [(0.1,), (0.3,), (1.0,)],
+    'Weibull (minimum)': [(1.2,), (2.0,), (3.5,)],
+    'Gamma': [(1.5,), (5.0,), (30.0,)],
+    'Beta': [(2.0, 2.0), (2.0, 5.0), (5.0, 2.0)],
+    'Triangular': [(0.2,), (0.5,), (0.8,)],
+    'Generalized Extreme Value (GEV)': [(0.1,), (-0.1,), (0.4,)],
+    'Pareto': [(2.5,), (5.0,)],
+    'Inverse Gaussian': [(0.1,), (0.5,), (1.5,)],
+    'Burr': [(3.0, 1.0), (5.0, 0.5), (8.0, 2.0)],
+    'Nakagami': [(0.6,), (1.0,), (3.0,)],
+    'Log-Logistic': [(3.0,), (8.0,)],
+    'Generalized Pareto': [(-0.3,), (0.1,)],
+    'Johnson SU': [(0.0, 1.5), (-1.0, 1.5), (1.0, 1.5)],
+    'Johnson SB': [(0.0, 1.0), (1.0, 1.0), (-1.0, 1.0)],
+}
+
+NAME_BY_FUNC = {d['func'].name: d['name'] for d in DISTRIBUTIONS}
+
+
+def log_likelihood(data, dist_func, params):
+    """
+    Log-likelihood of the data; -inf if any point has zero probability.
+
+    Some densities go to infinity at the edge of their support, so a fit could
+    look perfect by putting that edge on a data point. The density at a point is
+    therefore capped at its average over a step of 1/1000 of the data range.
+    """
+    data = np.asarray(data, dtype=float)
+    with np.errstate(all='ignore'):
+        logpdf = dist_func.logpdf(data, *params)
+        step = np.ptp(data) / 1000
+        if step > 0:
+            cdf = dist_func.cdf(data, *params)
+            mass = np.maximum(dist_func.cdf(data + step, *params) - cdf,
+                              cdf - dist_func.cdf(data - step, *params))
+            # Far in a tail the mass can round to zero; the density is fine there
+            cap = np.where(mass > 0, np.log(mass / step), np.inf)
+            logpdf = np.minimum(logpdf, cap)
+        total = np.sum(logpdf)
+    return total if np.isfinite(total) else -np.inf
+
+
+def _starting_points(data, dist_func):
+    """Parameter sets that match the data's quartiles and cover all the data."""
+    q25, q50, q75 = np.percentile(data, [25, 50, 75])
+    data_min, data_max = np.min(data), np.max(data)
+    margin = 0.05 * (data_max - data_min)
+    starts = []
+    for shapes in SHAPE_STARTS.get(NAME_BY_FUNC.get(dist_func.name), [()]):
+        z25, z50, z75 = dist_func.ppf([0.25, 0.5, 0.75], *shapes)
+        scale = (q75 - q25) / (z75 - z25)
+        loc = q50 - scale * z50
+        low, high = dist_func.support(*shapes)
+        if np.isfinite(low) and np.isfinite(high):
+            if loc + scale * low >= data_min or loc + scale * high <= data_max:
+                scale = (data_max - data_min + 2 * margin) / (high - low)
+                loc = data_min - margin - scale * low
+        elif np.isfinite(low) and loc + scale * low >= data_min:
+            scale = (q50 - data_min + margin) / (z50 - low)
+            loc = data_min - margin - scale * low
+        elif np.isfinite(high) and loc + scale * high <= data_max:
+            scale = (data_max + margin - q50) / (high - z50)
+            loc = data_max + margin - scale * high
+        if np.isfinite(loc) and np.isfinite(scale) and scale > 0:
+            starts.append((*shapes, loc, scale))
+    return starts
+
+
 def fit_distribution(data, dist_func):
     """
-    Fit a distribution to data and return parameters and KS statistic.
-    
+    Fit a distribution by maximum likelihood, from several starting points.
+
     Parameters:
     -----------
     data : array-like
         Input data to fit
     dist_func : scipy.stats distribution
         Distribution function to fit
-        
+
     Returns:
     --------
-    params : tuple
-        Fitted parameters
+    params : tuple or None
+        Fitted parameters. None if no fit gives every data point a non-zero
+        probability.
     ks_stat : float
         Kolmogorov-Smirnov statistic
     p_value : float
-        KS test p-value
+        Standard KS p-value. Too high, because the parameters were fitted to the
+        same data; see bootstrap_ks_pvalue.
     """
-    try:
-        # Fit distribution
-        params = dist_func.fit(data)
-        
-        # Perform KS test using the distribution's cdf method
-        # kstest accepts a callable that takes x as first argument
-        ks_stat, p_value = stats.kstest(data, lambda x: dist_func.cdf(x, *params))
-        
-        return params, ks_stat, p_value
-    except Exception as e:
-        # Return large KS stat if fitting fails
+    data = np.asarray(data, dtype=float)
+    best_params, best_ll = None, -np.inf
+
+    def consider(params):
+        nonlocal best_params, best_ll
+        params = tuple(float(p) for p in params)
+        if not np.all(np.isfinite(params)) or params[-1] <= 0:
+            return
+        ll = log_likelihood(data, dist_func, params)
+        if ll > best_ll:
+            best_params, best_ll = params, ll
+
+    def try_fit(*args, **kwargs):
+        try:
+            consider(dist_func.fit(data, *args, **kwargs))
+        except Exception:
+            pass  # this start did not work; the others still can
+
+    with warnings.catch_warnings(), np.errstate(all='ignore'):
+        warnings.simplefilter('ignore')
+        try_fit()
+        if np.min(data) > 0:
+            try_fit(floc=0)
+        starts = _starting_points(data, dist_func)
+        starts.sort(key=lambda p: log_likelihood(data, dist_func, p), reverse=True)
+        for start in starts[:2]:
+            consider(start)
+            try_fit(*start[:-2], loc=start[-2], scale=start[-1])
+        # Polish the winner: the simplex search can stop early
+        if best_params is not None:
+            try_fit(*best_params[:-2], loc=best_params[-2], scale=best_params[-1])
+
+    if best_params is None:
         return None, np.inf, 0.0
+    ks_stat, p_value = stats.kstest(data, lambda x: dist_func.cdf(x, *best_params))
+    return best_params, ks_stat, p_value
+
+
+def bootstrap_ks_pvalue(data, dist_func, params, n_boot=199, seed=0):
+    """
+    KS p-value that allows for the parameters having been fitted to the data.
+
+    Draws samples from the fitted distribution, refits each one, and returns how
+    often the refitted KS statistic is at least as large as the observed one.
+    Returns NaN if more than a tenth of the refits fail.
+    """
+    data = np.asarray(data, dtype=float)
+    rng = np.random.default_rng(seed)
+    observed = stats.kstest(data, lambda x: dist_func.cdf(x, *params)).statistic
+    simulated = []
+    with warnings.catch_warnings(), np.errstate(all='ignore'):
+        warnings.simplefilter('ignore')
+        for _ in range(n_boot):
+            sample = dist_func.rvs(*params, size=len(data), random_state=rng)
+            try:
+                refit = dist_func.fit(sample, *params[:-2], loc=params[-2], scale=params[-1])
+                if np.isfinite(log_likelihood(sample, dist_func, refit)):
+                    simulated.append(stats.kstest(sample, lambda x: dist_func.cdf(x, *refit)).statistic)
+            except Exception:
+                continue
+    if len(simulated) < 0.9 * n_boot:
+        return np.nan
+    return (1 + np.sum(np.array(simulated) >= observed)) / (1 + len(simulated))
+
+
+def anderson_darling(data, dist_func, params):
+    """Anderson-Darling statistic A² of the data against the fitted distribution."""
+    x = np.sort(np.asarray(data, dtype=float))
+    n = len(x)
+    i = np.arange(1, n + 1)
+    with np.errstate(all='ignore'):
+        a2 = -n - np.mean((2 * i - 1) * (dist_func.logcdf(x, *params) + dist_func.logsf(x[::-1], *params)))
+    return float(a2) if np.isfinite(a2) else np.nan
+
+
+def sort_results(results, rank_by='AIC'):
+    """Return the results ranked by 'AIC' or by 'KS statistic', best first."""
+    key = 'ks_stat' if rank_by == 'KS statistic' else 'aic'
+    return sorted(results, key=lambda r: r[key])
 
 
 def rank_distributions(data):
     """
-    Fit all distributions and rank by KS statistic.
-    
-    Parameters:
-    -----------
-    data : array-like
-        Input data to fit
-        
+    Fit all distributions and rank them by AIC (lower is better).
+
+    A distribution is left out if no fit gives every data point a non-zero
+    probability.
+
     Returns:
     --------
     results : list of dicts
         Each dict contains: name, params, ks_stat, p_value, aic, ad_stat, chi2_stat, chi2_pvalue
     """
     results = []
-    
-    # Map distribution names to Anderson-Darling test names (only some are supported)
-    ad_dist_map = {
-        'Normal': 'norm',
-        'Exponential': 'expon',
-        'Logistic': 'logistic',
-        'Lognormal': None,  # Not directly supported
-        'Weibull (minimum)': None,
-        'Gamma': None,
-        'Beta': None,
-        'Triangular': None,
-        'Generalized Extreme Value (GEV)': None,
-        'Pareto': None,
-        'Uniform': None,
-        'Inverse Gaussian': None,
-        'Burr': None,
-    }
-    
+
     for dist_info in DISTRIBUTIONS:
         params, ks_stat, p_value = fit_distribution(data, dist_info['func'])
-        
+
         if params is not None:
             dist_func = dist_info['func']
             dist_name = dist_info['name']
-            
-            # Compute log-likelihood for AIC
-            try:
-                log_likelihood = np.sum(dist_func.logpdf(data, *params))
-                
-                # Compute number of parameters
-                k = len(params)
-                
-                # AIC calculation: AIC = 2k - 2ln(L)
-                aic = 2 * k - 2 * log_likelihood
-            except Exception:
-                aic = np.nan
-            
-            # Anderson-Darling test (only works for specific distributions)
-            ad_stat = np.nan
-            try:
-                ad_dist_name = ad_dist_map.get(dist_name)
-                if ad_dist_name is not None:
-                    ad_result = stats.anderson(data, dist=ad_dist_name)
-                    ad_stat = ad_result.statistic
-            except Exception:
-                ad_stat = np.nan
-            
+
+            # AIC = 2k - 2ln(L)
+            aic = 2 * len(params) - 2 * log_likelihood(data, dist_func, params)
+            ad_stat = anderson_darling(data, dist_func, params)
+
             # Chi-square goodness-of-fit test
             chi2_stat = np.nan
             chi2_pvalue = np.nan
@@ -180,10 +285,7 @@ def rank_distributions(data):
                 'dist_func': dist_func
             })
     
-    # Sort by KS statistic (lower is better)
-    results.sort(key=lambda x: x['ks_stat'])
-    
-    return results
+    return sort_results(results)
 
 
 def format_params(dist_name, params):

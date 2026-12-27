@@ -3,7 +3,7 @@
 Interactive Distribution Fitting and Statistical Analysis Tool
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Streamlit](https://img.shields.io/badge/streamlit-1.28+-red.svg)](https://streamlit.io/)
+[![Streamlit](https://img.shields.io/badge/streamlit-1.52+-red.svg)](https://streamlit.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 A Streamlit-based web application for performing statistical analysis and fitting probability distributions to 1D numerical datasets. FitFitFitter provides comprehensive tools for distribution fitting, goodness-of-fit testing, and visual diagnostics.
@@ -99,7 +99,7 @@ streamlit run app.py
 
 **Requirements**:
 - At least 10 valid numeric entries
-- Values must be non-negative (filtered automatically)
+- Negative values are included; tick "Leave out negative values" if they are missing-value codes
 
 ### Features
 
@@ -117,7 +117,7 @@ Click "Fit Distributions" to automatically fit your data to 24 distributions inc
 - Rayleigh, Nakagami, Laplace, Gumbel, Log-Logistic, Cauchy
 - Half-Normal, Maxwell, Generalized Pareto, Johnson SU, Johnson SB
 
-Results are ranked by Kolmogorov-Smirnov (KS) statistic (lower is better).
+Results are ranked by AIC (lower is better); you can switch to the Kolmogorov-Smirnov (KS) statistic. A distribution is left out if no fit gives every data point a non-zero probability.
 
 Each distribution shows:
 - **Goodness-of-Fit Metrics**: KS statistic, P-value, AIC, Chi-square, Anderson-Darling
@@ -138,7 +138,7 @@ Interactively adjust distribution parameters:
 1. Select a distribution type from the dropdown
 2. Adjust parameters using sliders or enter values manually (allows values outside slider range)
 3. See the curve update in real-time on the cumulative plot
-4. View comprehensive fit statistics including KS, P-value, AIC, Anderson-Darling
+4. View fit statistics: KS, P-value, AIC
 5. See calculated Mean, Mode, P10, P50, P90, Min, Max for the fitted distribution
 
 #### 5. Excel Export (BETA)
@@ -164,7 +164,8 @@ Download comprehensive Excel reports including:
 1. **Kolmogorov-Smirnov (KS) Test**
    - Measures maximum difference between empirical and theoretical CDFs
    - Lower KS statistic indicates better fit
-   - P-value > 0.05 suggests good fit
+   - P-value < 0.05 indicates a poor fit. A high value is not evidence of a good fit, because the parameters were fitted to the same data
+   - "Calculate corrected p-value" allows for this by refitting simulated samples (parametric bootstrap)
 
 2. **Akaike Information Criterion (AIC)**
    - `AIC = 2k - 2ln(L)` where k = number of parameters, L = likelihood
@@ -187,7 +188,14 @@ Download comprehensive Excel reports including:
 
 ## 🧪 Testing
 
-The test dataset includes 36 values with various characteristics. Test with:
+The test dataset includes 37 values. Run the automated tests with:
+
+```bash
+pip install pytest
+pytest
+```
+
+Also try the app with:
 - Highly skewed datasets
 - Normal/bell-shaped distributions
 - Bimodal datasets (may require more advanced distributions)
@@ -195,7 +203,7 @@ The test dataset includes 36 values with various characteristics. Test with:
 ## 📋 Dependencies
 
 - Python 3.10+
-- Streamlit >= 1.28.0
+- Streamlit >= 1.52.0
 - NumPy >= 1.24.0
 - Pandas >= 2.0.0
 - SciPy >= 1.10.0
