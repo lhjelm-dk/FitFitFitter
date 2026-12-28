@@ -169,18 +169,23 @@ def fit_distribution(data, dist_func):
     return best_params, ks_stat, p_value
 
 
-def bootstrap_ks_pvalue(data, dist_func, params, n_boot=199, seed=0):
+def bootstrap_fit(data, dist_func, params, n_boot=199, seed=0):
     """
-    KS p-value that allows for the parameters having been fitted to the data.
+    Parametric bootstrap: draw samples from the fitted distribution and refit each one.
 
-    Draws samples from the fitted distribution, refits each one, and returns how
-    often the refitted KS statistic is at least as large as the observed one.
-    Returns NaN if more than a tenth of the refits fail.
+    Returns:
+    --------
+    dict or None
+        'params': one row of refitted parameters per sample
+        'p_value': KS p-value that allows for the parameters having been fitted
+        to the same data, i.e. how often a refitted KS statistic is at least as
+        large as the observed one
+        None if more than a tenth of the refits fail.
     """
     data = np.asarray(data, dtype=float)
     rng = np.random.default_rng(seed)
     observed = stats.kstest(data, lambda x: dist_func.cdf(x, *params)).statistic
-    simulated = []
+    refits, simulated = [], []
     with warnings.catch_warnings(), np.errstate(all='ignore'):
         warnings.simplefilter('ignore')
         for _ in range(n_boot):
@@ -189,11 +194,83 @@ def bootstrap_ks_pvalue(data, dist_func, params, n_boot=199, seed=0):
                 refit = dist_func.fit(sample, *params[:-2], loc=params[-2], scale=params[-1])
                 if np.isfinite(log_likelihood(sample, dist_func, refit)):
                     simulated.append(stats.kstest(sample, lambda x: dist_func.cdf(x, *refit)).statistic)
+                    refits.append([float(p) for p in refit])
             except Exception:
                 continue
-    if len(simulated) < 0.9 * n_boot:
-        return np.nan
-    return (1 + np.sum(np.array(simulated) >= observed)) / (1 + len(simulated))
+    if len(refits) < 0.9 * n_boot:
+        return None
+    return {
+        'params': np.array(refits),
+        'p_value': (1 + np.sum(np.array(simulated) >= observed)) / (1 + len(simulated)),
+    }
+
+
+def quantile_range(dist_func, boot, q, level=0.90):
+    """Uncertainty range (low, high) of the fitted value at cumulative probability q."""
+    values = np.array([dist_func.ppf(q, *p) for p in boot['params']])
+    tail = 100 * (1 - level) / 2
+    return tuple(np.nanpercentile(values, [tail, 100 - tail]))
+
+
+def exceedance_band(dist_func, boot, x, level=0.90):
+    """Uncertainty band (low, high) of the probability of exceeding each x."""
+    curves = np.array([dist_func.sf(x, *p) for p in boot['params']])
+    tail = 100 * (1 - level) / 2
+    return np.nanpercentile(curves, [tail, 100 - tail], axis=0)
+
+
+def chi_square_test(data, dist_func, params):
+    """
+    Chi-square test with bins of equal probability under the fitted distribution.
+
+    Every bin expects the same count (at least 5), so the tails are included.
+    Returns (statistic, p-value), or NaNs if there are too few values.
+    """
+    n = len(data)
+    n_bins = min(int(2 * n ** 0.4), n // 5)
+    dof = n_bins - 1 - len(params)
+    if dof < 1:
+        return np.nan, np.nan
+    u = dist_func.cdf(data, *params)
+    if not np.all(np.isfinite(u)):
+        return np.nan, np.nan
+    counts, _ = np.histogram(u, bins=n_bins, range=(0, 1))
+    expected = n / n_bins
+    statistic = float(np.sum((counts - expected) ** 2) / expected)
+    return statistic, float(stats.chi2.sf(statistic, dof))
+
+
+def aicc(data, dist_func, params):
+    """AIC with the small-sample correction: 2k - 2ln(L) + 2k(k+1)/(n-k-1)."""
+    n, k = len(data), len(params)
+    if n - k - 1 <= 0:
+        return np.inf
+    return 2 * k - 2 * log_likelihood(data, dist_func, params) + 2 * k * (k + 1) / (n - k - 1)
+
+
+def plotting_positions(n):
+    """Cumulative probabilities (i - 0.5) / n of n sorted values."""
+    return (np.arange(1, n + 1) - 0.5) / n
+
+
+def data_mode(data):
+    """Peak of a smoothed density. The most repeated value means little for continuous data."""
+    data = np.asarray(data, dtype=float)
+    if np.ptp(data) == 0:
+        return float(data[0])
+    if len(data) > 5000:  # the peak does not need every value
+        data = np.quantile(data, np.linspace(0, 1, 5000))
+    x = np.linspace(data.min(), data.max(), 512)
+    return float(x[np.argmax(stats.gaussian_kde(data)(x))])
+
+
+def distribution_mode(dist_func, params):
+    """Peak of the fitted density."""
+    low, high = dist_func.ppf([0.001, 0.999], *params)
+    x = np.unique(np.concatenate([np.linspace(low, high, 2000), dist_func.ppf(np.linspace(0.001, 0.999, 999), *params)]))
+    with np.errstate(all='ignore'):
+        pdf = dist_func.pdf(x, *params)
+    return float(x[np.nanargmax(pdf)])
 
 
 def anderson_darling(data, dist_func, params):
@@ -206,15 +283,15 @@ def anderson_darling(data, dist_func, params):
     return float(a2) if np.isfinite(a2) else np.nan
 
 
-def sort_results(results, rank_by='AIC'):
-    """Return the results ranked by 'AIC' or by 'KS statistic', best first."""
-    key = 'ks_stat' if rank_by == 'KS statistic' else 'aic'
+def sort_results(results, rank_by='AICc'):
+    """Return the results ranked by 'AICc' or by 'KS statistic', best first."""
+    key = 'ks_stat' if rank_by == 'KS statistic' else 'aicc'
     return sorted(results, key=lambda r: r[key])
 
 
 def rank_distributions(data):
     """
-    Fit all distributions and rank them by AIC (lower is better).
+    Fit all distributions and rank them by AICc (lower is better).
 
     A distribution is left out if no fit gives every data point a non-zero
     probability.
@@ -222,7 +299,8 @@ def rank_distributions(data):
     Returns:
     --------
     results : list of dicts
-        Each dict contains: name, params, ks_stat, p_value, aic, ad_stat, chi2_stat, chi2_pvalue
+        Each dict contains: name, params, ks_stat, p_value, aicc, delta (AICc above the best),
+        weight (relative support among the fitted distributions), ad_stat, chi2_stat, chi2_pvalue
     """
     results = []
 
@@ -233,58 +311,30 @@ def rank_distributions(data):
             dist_func = dist_info['func']
             dist_name = dist_info['name']
 
-            # AIC = 2k - 2ln(L)
-            aic = 2 * len(params) - 2 * log_likelihood(data, dist_func, params)
             ad_stat = anderson_darling(data, dist_func, params)
 
-            # Chi-square goodness-of-fit test
-            chi2_stat = np.nan
-            chi2_pvalue = np.nan
-            try:
-                # Use adaptive binning to ensure sufficient expected frequencies
-                n = len(data)
-                n_bins = max(int(np.sqrt(n)), 10)  # Adaptive bin count
-                n_bins = min(n_bins, int(n / 5))  # Ensure at least 5 observations per bin on average
-                
-                # Create histogram
-                hist_counts, bin_edges = np.histogram(data, bins=n_bins)
-                bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
-                
-                # Calculate expected frequencies
-                bin_probs = np.diff(dist_func.cdf(bin_edges, *params))
-                expected_freq = bin_probs * n
-                
-                # Filter bins with sufficient expected frequency (>= 5)
-                valid_mask = expected_freq >= 5
-                if np.sum(valid_mask) >= 3:  # Need at least 3 valid bins
-                    obs_freq = hist_counts[valid_mask]
-                    exp_freq = expected_freq[valid_mask]
-                    
-                    # Calculate Chi-square statistic
-                    chi2_stat = np.sum((obs_freq - exp_freq) ** 2 / exp_freq)
-                    
-                    # Degrees of freedom: number of bins - 1 - number of fitted parameters
-                    dof = np.sum(valid_mask) - 1 - len(params)
-                    if dof > 0:
-                        chi2_pvalue = 1 - stats.chi2.cdf(chi2_stat, dof)
-                    else:
-                        chi2_pvalue = np.nan
-            except Exception:
-                chi2_stat = np.nan
-                chi2_pvalue = np.nan
-            
+            chi2_stat, chi2_pvalue = chi_square_test(data, dist_func, params)
+
             results.append({
                 'name': dist_name,
                 'params': params,
                 'ks_stat': ks_stat,
                 'p_value': p_value,
-                'aic': aic,
+                'aicc': aicc(data, dist_func, params),
                 'ad_stat': ad_stat,
                 'chi2_stat': chi2_stat,
                 'chi2_pvalue': chi2_pvalue,
                 'dist_func': dist_func
             })
-    
+
+    if results:
+        delta = np.array([r['aicc'] for r in results])
+        delta = delta - delta.min()
+        weights = np.exp(-delta / 2)
+        weights = weights / weights.sum()
+        for r, d, w in zip(results, delta, weights):
+            r['delta'], r['weight'] = float(d), float(w)
+
     return sort_results(results)
 
 

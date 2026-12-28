@@ -36,7 +36,14 @@ from utils.fitting import (
     get_param_names, 
     get_default_bounds,
     sort_results,
-    bootstrap_ks_pvalue,
+    fit_distribution,
+    bootstrap_fit,
+    quantile_range,
+    exceedance_band,
+    aicc,
+    plotting_positions,
+    data_mode,
+    distribution_mode,
     DISTRIBUTIONS
 )
 
@@ -50,9 +57,10 @@ st.set_page_config(
 st.title("FitFitFitter")
 st.markdown("**Interactive Distribution Fitting and Statistical Analysis Tool**")
 
-# Documentation sections
-with st.expander("Quick Start Guide", expanded=False):
-    st.markdown("""
+def show_help():
+    """The guides in the Help tab."""
+    with st.expander("Quick Start Guide", expanded=False):
+        st.markdown("""
     ### Getting Started
     
     1. **Input Your Data**
@@ -67,43 +75,45 @@ with st.expander("Quick Start Guide", expanded=False):
     
     2. **View Descriptive Statistics**
        - Once data is loaded, basic statistics are automatically displayed
-       - Includes: count, mean, min, max, standard deviation, and percentiles (P10, P50, P90)
+       - Includes: count, mean, min, max, standard deviation, and percentiles (P10, P50, P90). Choose in the sidebar whether P10 is the low or the high value
        - **Skewness** and **Kurtosis** describe data shape (asymmetry and tail weight)
        - Use these shape metrics to guide distribution selection
     
-    3. **Automatic Distribution Fitting**
+    3. **Automatic Distribution Fitting** (tab **Fit and compare**)
        - Click "Fit Distributions" to automatically fit multiple distributions to your data
-       - Results are ranked by **AIC** (lower = better fit); you can switch to the **Kolmogorov-Smirnov (KS) statistic**
+       - Results are ranked by **AICc** (lower = better fit); you can switch to the **Kolmogorov-Smirnov (KS) statistic**
        - A distribution is left out if no fit gives every data point a non-zero probability
        - Review the top fits with their parameters and goodness-of-fit statistics
        - View **Q-Q plots, P-P plots, Histogram+PDF overlays, and CDF Difference plots** for visual diagnostics
        - Get **LaTeX and Excel formulas** for each fitted distribution
-       - Use plot options to adjust the number of distributions shown, x-axis range, bins, or log scale
+       - Open **Fit details** for uncertainty ranges, diagnostic plots and formulas of one distribution
+       - Set the plot layout, x-axis range, bins and log scale in the sidebar
        - 📖 **For detailed interpretation**: See "Understanding Goodness-of-Fit Tests" section below
     
     4. **Interactive Manual Fitting**
        - Select a distribution type from the dropdown
-       - Adjust parameters using the sliders
-       - Watch the curve update in real-time on the inverse CDF plot
+       - Adjust parameters, starting from the best fit
+       - Watch the curve update on the plot
        - Compare your manual fit with the empirical data
     
     ### Understanding the Plots
     
-    - **Red dots**: Empirical inverse cumulative distribution (1 - CDF) from your data
-    - **Blue line**: Fitted model's inverse CDF curve
-    - **Coral bars**: Histogram (density function) of your empirical data - shows the distribution shape
-    - **Brown filled area**: Probability density function (PDF) of the fitted distribution - shows the theoretical distribution shape
-    - **Log scale**: Useful for datasets with wide value ranges
+    - **Grey dots**: Your data, as the share of values exceeding each value (1 - CDF)
+    - **Coloured lines**: The same for the fitted distributions
+    - **Shaded band**: Approximate 90% uncertainty range of the best fit
+    - **Grey bars**: Histogram of your data, as a density
+    - **Filled area**: Density of the best fit, on the same scale as the histogram
+    - **Dotted lines**: P10, P50 and P90 of the best fit
     
-    The plots show both cumulative (1-CDF) and density functions, allowing you to see how well the fitted distribution matches your data in both views.
+    Choose **Separate cumulative and density** in the sidebar to split the plot in two.
     
     ### Interpreting Results (Quick Reference)
     
     The tool provides several goodness-of-fit statistics to help you evaluate distribution fits:
     
-    - **AIC** (Default ranking): Lower values = better relative fit, allowing for the number of parameters (only meaningful when comparing models on same data).
+    - **AICc** (Default ranking): Lower values = better relative fit, allowing for the number of parameters (only meaningful when comparing models on same data).
     - **KS Statistic**: Lower values = better fit.
-    - **P-value**: p < 0.05 indicates a poor fit. A high value is not evidence of a good fit, because the parameters were fitted to the same data. Use **Calculate corrected p-value** for a value that allows for this.
+    - **P-value**: p < 0.05 indicates a poor fit. A high value is not evidence of a good fit, because the parameters were fitted to the same data. With **Show uncertainty ranges** on, the p-value under Fit details is corrected for this.
     - **Chi-square Test**: Compares observed vs. expected frequencies. p ≥ 0.05 suggests good fit.
     - **Anderson-Darling**: Lower values = better fit, especially in the tails.
     - **Visual Diagnostics**: Q-Q and P-P plots show quantile and probability matching. CDF Difference plot shows systematic biases in cumulative probability estimation.
@@ -111,11 +121,11 @@ with st.expander("Quick Start Guide", expanded=False):
     **For detailed explanations, mathematical foundations, and interpretation guidelines**, see the **"Understanding Goodness-of-Fit Tests"** section below.
     """)
 
-with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
-    st.markdown("""
+    with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
+        st.markdown("""
     ### Overview
     
-    This section provides detailed explanations of the statistical tests used to evaluate distribution fits. The tool ranks distributions by **AIC** (or, if you choose, the **Kolmogorov-Smirnov (KS) statistic**), with the other tests (Chi-square, Anderson-Darling) providing complementary information for comprehensive assessment.
+    This section provides detailed explanations of the statistical tests used to evaluate distribution fits. The tool ranks distributions by **AICc** (or, if you choose, the **Kolmogorov-Smirnov (KS) statistic**), with the other tests (Chi-square, Anderson-Darling) providing complementary information for comprehensive assessment.
     
     
     ---
@@ -172,8 +182,8 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     #### Visual Interpretation
     
-    On the inverse CDF plot (1 - CDF):
-    - **Red dots**: Your empirical data points
+    On the cumulative plot (1 - CDF):
+    - **Grey dots**: Your empirical data points
     - **Colored lines**: Fitted distribution curves
     - **KS statistic**: The maximum vertical distance between the data points and the fitted curve
     - **Better fits**: Show fitted lines closely following data points with minimal gaps
@@ -186,7 +196,7 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     ---
     
-    ### Akaike Information Criterion (AIC) (Default Ranking Criterion)
+    ### Akaike Information Criterion (AICc) (Default Ranking Criterion)
     
     #### Mathematical Foundation
     
@@ -201,12 +211,16 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     **Derivation**: Based on information theory, AIC estimates the relative information loss when using a model to approximate reality. The penalty term ($2k$) prevents overfitting by penalizing models with more parameters.
     
+    **AICc** adds a correction for small samples, $\\frac{2k(k+1)}{n-k-1}$, where $n$ is the number of values. It approaches AIC for large samples.
+    
+    **ΔAICc** is the difference from the best fit, and **weight** is $e^{-\\Delta/2}$ scaled to sum to 100%: the relative support among the fitted distributions, not the probability that one is true.
+    
     #### Interpretation
     
     - **Lower AIC = Better relative fit**: Among models fitted to the same data, the model with the lowest AIC is preferred
     - **Relative measure**: AIC values are only meaningful when comparing models on the **same dataset**
     - **Absolute values**: The absolute AIC value has no meaning; only differences matter
-    - **Rule of thumb**: A difference of 2-6 suggests moderate evidence for the better model; >10 suggests strong evidence
+    - **Rule of thumb**: Below 2, the fits are practically tied; 2-6 suggests moderate evidence for the better model; >10 suggests strong evidence
     
     #### When to Use AIC
     
@@ -257,9 +271,9 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     #### Limitations and Considerations
     
-    1. **Bin dependence**: Results sensitive to bin number and boundaries
+    1. **Bin dependence**: Results sensitive to the number of bins
     2. **Sample size**: Requires sufficient expected frequencies (typically ≥ 5 per bin)
-    3. **Adaptive binning**: This tool uses adaptive binning to ensure valid test conditions
+    3. **Equal-probability bins**: Each bin expects the same number of values under the fit, so the tails are included. With too few values the test is not available
     4. **Discrete approximation**: Treats continuous data as discrete bins, which may lose information
     
     **Best practices**:
@@ -343,7 +357,7 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     where:
     - $F_{\\text{theoretical}}(x_i)$ is the fitted distribution's CDF evaluated at data point $x_i$
-    - $F_{\\text{empirical}}(x_i) = \\frac{i}{n}$ is the empirical cumulative frequency (where $i$ is the rank of $x_i$ in sorted data)
+    - $F_{\\text{empirical}}(x_i) = \\frac{i-0.5}{n}$ is the empirical cumulative frequency (where $i$ is the rank of $x_i$ in sorted data)
     
     **Interpretation**:
     - **Perfect fit**: Flat line at y=0 (coinciding with x-axis) - theoretical and empirical CDFs match exactly
@@ -372,11 +386,11 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     
     For reliable distribution assessment, use a multi-test approach:
     
-    1. **Primary Ranking**: Use AIC to rank distributions
+    1. **Primary Ranking**: Use AICc to rank distributions
     2. **Visual Inspection**: Check Q-Q, P-P, and CDF Difference plots for systematic patterns
     3. **Frequency Validation**: Use Chi-square p-value to confirm histogram matching
     4. **Tail Assessment**: Use Anderson-Darling when available (especially for tail-sensitive applications)
-    5. **Absolute fit**: Check the KS statistic and the corrected p-value; AIC only compares distributions with each other
+    5. **Absolute fit**: Check the KS statistic and the corrected p-value; AICc only compares distributions with each other
     
     **Red flags** (consider different distribution):
     - High KS statistic (> 0.20) or low p-value
@@ -396,8 +410,8 @@ with st.expander("Understanding Goodness-of-Fit Tests", expanded=False):
     **Remember**: No single test is perfect. Use multiple tests and visual inspection for robust assessment.
     """)
 
-with st.expander("Distribution Guide: What Each Distribution Fits", expanded=False):
-    st.markdown("""
+    with st.expander("Distribution Guide: What Each Distribution Fits", expanded=False):
+        st.markdown("""
     ### Available Distributions and Their Typical Applications
     
     **1. Normal (Gaussian) Distribution**
@@ -553,6 +567,7 @@ with st.expander("Distribution Guide: What Each Distribution Fits", expanded=Fal
     - **Visual inspection**: Look at how well the curve matches your data points on the plot
     - **KS statistic**: Lower values indicate better fit, but also consider practical interpretability
     """)
+
 
 # Initialize session state
 if 'data' not in st.session_state:
@@ -710,18 +725,8 @@ def clean_data(data_array, remove_non_numeric=True, remove_zeros=False, clip_out
     return cleaned
 
 
-def calculate_statistics(data):
+def calculate_statistics(data, p10_is_high=False):
     """Calculate descriptive statistics."""
-    # Calculate mode
-    try:
-        from scipy.stats import mode as stats_mode
-        mode_result = stats_mode(data, keepdims=True)
-        mode_val = mode_result.mode[0] if len(mode_result.mode) > 0 else np.nan
-    except:
-        # Fallback: find most frequent value
-        unique_vals, counts = np.unique(data, return_counts=True)
-        mode_val = unique_vals[np.argmax(counts)] if len(unique_vals) > 0 else np.nan
-    
     # Compute additional shape statistics
     skewness = stats.skew(data)
     kurt = stats.kurtosis(data, fisher=True)  # Fisher=True -> normal dist = 0 baseline
@@ -730,76 +735,16 @@ def calculate_statistics(data):
         'Minimum': np.min(data),
         'Maximum': np.max(data),
         'Mean': np.mean(data),
-        'Mode': mode_val,
+        'Mode': data_mode(data),
         'Std Dev': np.std(data),
-        'P10': np.percentile(data, 10),
+        'P10': np.percentile(data, 90 if p10_is_high else 10),
         'P50 (Median)': np.percentile(data, 50),
-        'P90': np.percentile(data, 90),
+        'P90': np.percentile(data, 10 if p10_is_high else 90),
         'Skewness': skewness,
         'Kurtosis': kurt,
         'Count': len(data)
     }
     return stats_dict
-
-
-def calculate_distribution_statistics(dist_func, params):
-    """Calculate statistical parameters from a distribution."""
-    try:
-        # Calculate percentiles using inverse CDF (PPF)
-        p10 = dist_func.ppf(0.10, *params)
-        p50 = dist_func.ppf(0.50, *params)
-        p90 = dist_func.ppf(0.90, *params)
-        
-        # Calculate mean using the distribution's mean method
-        mean_val = dist_func.mean(*params)
-        
-        # Calculate mode - try method first, otherwise find numerically
-        try:
-            mode_val = dist_func.mode(*params)
-            # mode() returns array for some distributions
-            if isinstance(mode_val, np.ndarray):
-                mode_val = mode_val[0] if len(mode_val) > 0 else np.nan
-        except (AttributeError, TypeError):
-            # Find mode numerically by maximizing PDF
-            try:
-                # Use mean and std to define search range
-                mean_val_for_mode = mean_val
-                std_val = dist_func.std(*params) if hasattr(dist_func, 'std') else np.std(dist_func.rvs(*params, size=1000))
-                # Search around mean
-                x_search = np.linspace(mean_val_for_mode - 3*std_val, mean_val_for_mode + 3*std_val, 1000)
-                pdf_vals = dist_func.pdf(x_search, *params)
-                mode_val = x_search[np.argmax(pdf_vals)]
-            except:
-                mode_val = np.nan
-        
-        # Calculate min and max using extreme percentiles
-        try:
-            min_val = dist_func.ppf(0.001, *params)  # 0.1th percentile
-        except:
-            try:
-                min_val = dist_func.ppf(0.0, *params)
-            except:
-                min_val = -np.inf
-        
-        try:
-            max_val = dist_func.ppf(0.999, *params)  # 99.9th percentile
-        except:
-            try:
-                max_val = dist_func.ppf(1.0, *params)
-            except:
-                max_val = np.inf
-        
-        return {
-            'Mean': mean_val,
-            'Mode': mode_val,
-            'P10': p10,
-            'P50': p50,
-            'P90': p90,
-            'Min': min_val,
-            'Max': max_val
-        }
-    except Exception as e:
-        return None
 
 
 def interpret_ks_statistic(ks_stat):
@@ -829,24 +774,6 @@ def interpret_corrected_p_value(p_value):
     if p_value < 0.05:
         return "Poor fit", "The data is unlikely to come from this distribution."
     return "Consistent with the data", "The test finds no significant mismatch. Other distributions may pass too."
-
-
-def interpret_chi2(chi2_pvalue):
-    """Provide verbal interpretation of Chi-square p-value."""
-    if np.isnan(chi2_pvalue):
-        return "N/A", "Chi-square test not available for this distribution or sample size."
-    elif chi2_pvalue >= 0.05:
-        return "✅ Good fit (p ≥ 0.05)", f"The observed frequencies match expected frequencies well (p={chi2_pvalue:.4f})."
-    else:
-        return "❌ Poor fit (p < 0.05)", f"The observed and expected frequencies differ significantly (p={chi2_pvalue:.4f})."
-
-
-def interpret_aic(aic):
-    """Provide verbal interpretation of AIC."""
-    if np.isnan(aic):
-        return "N/A", "AIC not available for this distribution."
-    else:
-        return "Lower is better", "AIC allows comparing relative fit between models on the same data. Lower values indicate better fit adjusted for model complexity."
 
 
 def get_distribution_formula(dist_name, params, formula_type='latex'):
@@ -990,15 +917,20 @@ def plot_qq_plot(data, dist_func, params, dist_name):
         n = len(sorted_data)
         
         # Theoretical quantiles from fitted distribution
-        theoretical_quantiles = dist_func.ppf(np.linspace(0.01, 0.99, n), *params)
+        theoretical_quantiles = dist_func.ppf(plotting_positions(n), *params)
+        # Where 95% of samples from this distribution would put each point
+        i = np.arange(1, n + 1)
+        band_low, band_high = (dist_func.ppf(stats.beta.ppf(q, i, n - i + 1), *params) for q in (0.025, 0.975))
         
         # Remove any infinite or NaN values
         valid_mask = np.isfinite(theoretical_quantiles) & np.isfinite(sorted_data)
         theoretical_quantiles = theoretical_quantiles[valid_mask]
         empirical_quantiles = sorted_data[valid_mask]
+        band_low, band_high = band_low[valid_mask], band_high[valid_mask]
         
         fig, ax = plt.subplots(figsize=(8, 6))
-        ax.scatter(theoretical_quantiles, empirical_quantiles, alpha=0.6, s=30)
+        ax.fill_between(theoretical_quantiles, band_low, band_high, color='grey', alpha=0.2, linewidth=0, label='95% band')
+        ax.scatter(theoretical_quantiles, empirical_quantiles, alpha=0.7, s=30, color=LINE_COLORS[0])
         
         # Add diagonal line (perfect fit)
         min_val = min(np.min(theoretical_quantiles), np.min(empirical_quantiles))
@@ -1023,7 +955,7 @@ def plot_pp_plot(data, dist_func, params, dist_name):
         n = len(sorted_data)
         
         # Empirical CDF
-        empirical_cdf = np.arange(1, n + 1) / n
+        empirical_cdf = plotting_positions(n)
         
         # Theoretical CDF from fitted distribution
         theoretical_cdf = dist_func.cdf(sorted_data, *params)
@@ -1034,7 +966,7 @@ def plot_pp_plot(data, dist_func, params, dist_name):
         empirical_cdf = empirical_cdf[valid_mask]
         
         fig, ax = plt.subplots(figsize=(8, 6))
-        ax.scatter(theoretical_cdf, empirical_cdf, alpha=0.6, s=30)
+        ax.scatter(theoretical_cdf, empirical_cdf, alpha=0.7, s=30, color=LINE_COLORS[0])
         
         # Add diagonal line (perfect fit)
         ax.plot([0, 1], [0, 1], 'r--', linewidth=2, label='Perfect fit')
@@ -1052,16 +984,12 @@ def plot_pp_plot(data, dist_func, params, dist_name):
         return None
 
 
-def plot_histogram_pdf_overlay(data, dist_func, params, dist_name, n_bins=50):
+def plot_histogram_pdf_overlay(data, dist_func, params, dist_name):
     """Create histogram with PDF overlay."""
     try:
         data_min = np.min(data)
         data_max = np.max(data)
         x_range = np.linspace(data_min, data_max, 1000)
-        
-        # Calculate histogram
-        hist_counts, bin_edges = np.histogram(data, bins=n_bins, density=True)
-        bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
         
         # Calculate PDF
         pdf_values = dist_func.pdf(x_range, *params)
@@ -1072,7 +1000,7 @@ def plot_histogram_pdf_overlay(data, dist_func, params, dist_name, n_bins=50):
         fig, ax = plt.subplots(figsize=(8, 6))
         
         # Plot histogram
-        ax.hist(data, bins=n_bins, density=True, alpha=0.6, color='coral', label='Empirical Data (Histogram)')
+        ax.hist(data, bins=auto_bins(data), density=True, alpha=0.6, color='coral', label='Empirical Data (Histogram)')
         
         # Plot PDF
         ax.plot(x_range, pdf_values, 'b-', linewidth=2, label=f'{dist_name} (Fitted PDF)')
@@ -1127,7 +1055,7 @@ def set_log_x_axis(fig, x_min, x_max):
             annotation.visible = False
 
 
-def create_excel_export(data, results, stats_dict, num_distributions=10, include_diagnostics=True):
+def create_excel_export(data, results, stats_dict, num_distributions=10, p10_is_high=False, ranges=None):
     """
     Create a comprehensive Excel export with multiple sheets, charts, and formatted data.
     
@@ -1141,8 +1069,10 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
         Descriptive statistics dictionary
     num_distributions : int
         Number of top distributions to include
-    include_diagnostics : bool
-        Whether to include diagnostic plots
+    p10_is_high : bool
+        Percentile convention: P10 is the value exceeded by 10%
+    ranges : dict or None
+        Results of bootstrap_fit by distribution name, for the Uncertainty sheet
     
     Returns:
     --------
@@ -1205,6 +1135,10 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
     report_sheet[f'B{row}'].number_format = '#,##0'
     row += 1
     
+    report_sheet[f'A{row}'] = "Percentiles:"
+    report_sheet[f'B{row}'] = f"P10 is the {'high' if p10_is_high else 'low'} value"
+    row += 1
+    
     report_sheet[f'A{row}'] = "Data Range:"
     report_sheet[f'B{row}'] = f"{np.min(data):.4f} to {np.max(data):.4f}"
     row += 2
@@ -1264,7 +1198,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
     row += 1
     
     # Table headers
-    headers = ['Rank', 'Distribution', 'KS Statistic', 'P-value', 'AIC', 'Chi-square', 'Chi-square p', 'Anderson-Darling', 'Parameters', 'Excel Formula']
+    headers = ['Rank', 'Distribution', 'KS Statistic', 'P-value', 'AICc', 'Chi-square', 'Chi-square p', 'Anderson-Darling', 'Parameters', 'Excel Formula']
     for col_idx, header in enumerate(headers, 1):
         cell = report_sheet.cell(row=row, column=col_idx)
         cell.value = header
@@ -1280,7 +1214,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
         dist_name = result['name']
         ks_stat = result.get('ks_stat', np.nan)
         p_value = result.get('p_value', np.nan)
-        aic = result.get('aic', np.nan)
+        aicc_value = result.get('aicc', np.nan)
         chi2_stat = result.get('chi2_stat', np.nan)
         chi2_pvalue = result.get('chi2_pvalue', np.nan)
         ad_stat = result.get('ad_stat', np.nan)
@@ -1305,7 +1239,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
             dist_name,
             ks_stat,
             p_value,
-            aic,
+            aicc_value,
             chi2_stat,
             chi2_pvalue,
             ad_stat,
@@ -1329,7 +1263,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
                     cell.value = value
                     if col_idx in [3, 4, 7]:  # KS, P-value, Chi-square p
                         cell.number_format = '0.000000'
-                    elif col_idx == 5:  # AIC
+                    elif col_idx == 5:  # AICc
                         cell.number_format = '0.00'
                     elif col_idx == 6:  # Chi-square stat
                         cell.number_format = '0.0000'
@@ -1512,7 +1446,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
     stats_sheet['A1'] = "Distribution"
     stats_sheet['B1'] = "KS Statistic"
     stats_sheet['C1'] = "P-value"
-    stats_sheet['D1'] = "AIC"
+    stats_sheet['D1'] = "AICc"
     stats_sheet['E1'] = "Chi-square"
     stats_sheet['F1'] = "Chi-square p"
     stats_sheet['G1'] = "Anderson-Darling"
@@ -1527,7 +1461,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
         stats_sheet.cell(row=row, column=1, value=result['name'])
         stats_sheet.cell(row=row, column=2, value=number_or_na(result.get('ks_stat', np.nan)))
         stats_sheet.cell(row=row, column=3, value=number_or_na(result.get('p_value', np.nan)))
-        stats_sheet.cell(row=row, column=4, value=number_or_na(result.get('aic', np.nan)))
+        stats_sheet.cell(row=row, column=4, value=number_or_na(result.get('aicc', np.nan)))
         stats_sheet.cell(row=row, column=5, value=number_or_na(result.get('chi2_stat', np.nan)))
         stats_sheet.cell(row=row, column=6, value=number_or_na(result.get('chi2_pvalue', np.nan)))
         stats_sheet.cell(row=row, column=7, value=number_or_na(result.get('ad_stat', np.nan)))
@@ -1555,6 +1489,23 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
             stats_sheet.cell(row=row, column=param_start_col + param_idx).number_format = '0.000000'
         row += 1
     
+    # ========== UNCERTAINTY SHEET ==========
+    if ranges:
+        sheet = wb.create_sheet("Uncertainty")
+        sheet.append(["Distribution", "Percentile", "Fit", "Range low", "Range high"])
+        for cell in sheet[1]:
+            cell.font, cell.fill, cell.border = header_font, header_fill, border_thin
+        for name, boot in ranges.items():
+            fit = next(result for result in results if result['name'] == name)
+            for p in (1, 5, 10, 25, 50, 75, 90, 95, 99):
+                q = percentile_q(p, p10_is_high)
+                sheet.append([name, f"P{p}", float(fit['dist_func'].ppf(q, *fit['params'])),
+                              *(float(v) for v in quantile_range(fit['dist_func'], boot, q))])
+        sheet.append([])
+        sheet.append(["Approximate 90% ranges from 199 refitted simulations. They cover sampling uncertainty only and assume the distribution is right."])
+        for column, width in zip("ABCDE", (32, 12, 14, 14, 14)):
+            sheet.column_dimensions[column].width = width
+    
     # ========== QUANTILES SHEET ==========
     quantiles_sheet['A1'] = "Distribution"
     quantile_labels = ['P10', 'P25', 'P50', 'P75', 'P90', 'Mean', 'Mode', 'Min', 'Max']
@@ -1576,20 +1527,14 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
         
         try:
             # Calculate quantiles
-            p10 = dist_func.ppf(0.10, *params)
-            p25 = dist_func.ppf(0.25, *params)
-            p50 = dist_func.ppf(0.50, *params)
-            p75 = dist_func.ppf(0.75, *params)
-            p90 = dist_func.ppf(0.90, *params)
+            p10 = dist_func.ppf(percentile_q(10, p10_is_high), *params)
+            p25 = dist_func.ppf(percentile_q(25, p10_is_high), *params)
+            p50 = dist_func.ppf(percentile_q(50, p10_is_high), *params)
+            p75 = dist_func.ppf(percentile_q(75, p10_is_high), *params)
+            p90 = dist_func.ppf(percentile_q(90, p10_is_high), *params)
             mean_val = dist_func.mean(*params)
             
-            # Try to get mode
-            try:
-                mode_val = dist_func.mode(*params)
-                if isinstance(mode_val, np.ndarray):
-                    mode_val = mode_val[0] if len(mode_val) > 0 else np.nan
-            except:
-                mode_val = np.nan
+            mode_val = distribution_mode(dist_func, params)
             
             # Min and Max (use distribution support if available)
             try:
@@ -1747,7 +1692,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
         
         # Chart 2: Histogram + PDF Overlay (on Charts sheet)
         # Create histogram data from actual data
-        n_bins_hist = 50
+        n_bins_hist = auto_bins(data)
         hist_counts, hist_bins = np.histogram(data, bins=n_bins_hist, density=False)
         hist_centers = (hist_bins[:-1] + hist_bins[1:]) / 2
         
@@ -1771,19 +1716,14 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
             best_params = best_result['params']
             best_name = best_result['name']
             
-            charts_sheet.cell(row=1, column=hist_start_col+2, value=f"{best_name} PDF")
+            charts_sheet.cell(row=1, column=hist_start_col+2, value=f"{best_name} (expected count)")
             charts_sheet.cell(row=1, column=hist_start_col+2).font = header_font
             charts_sheet.cell(row=1, column=hist_start_col+2).fill = header_fill
             
             try:
                 pdf_values = best_dist_func.pdf(hist_centers, *best_params)
-                # Scale PDF to match histogram scale (counts)
-                max_pdf = np.max(pdf_values) if len(pdf_values) > 0 else 1
-                max_count = np.max(hist_counts) if len(hist_counts) > 0 else 1
-                if max_pdf > 0 and max_count > 0:
-                    pdf_scaled = pdf_values / max_pdf * max_count
-                else:
-                    pdf_scaled = pdf_values
+                # Expected counts per bin
+                pdf_scaled = pdf_values * n * (hist_bins[1] - hist_bins[0])
                 
                 for idx, pdf_val in enumerate(pdf_scaled, 2):
                     if np.isfinite(pdf_val):
@@ -1796,7 +1736,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
         chart2.title = f"Histogram and PDF Overlay - {best_name if len(top_results) > 0 else 'Best Fit'}"
         chart2.style = 10
         chart2.x_axis.title = 'Value'
-        chart2.y_axis.title = 'Frequency / Density'
+        chart2.y_axis.title = 'Count per bin'
         chart2.height = 15
         chart2.width = 20
         
@@ -1808,7 +1748,7 @@ def create_excel_export(data, results, stats_dict, num_distributions=10, include
         try:
             hist_x_min = np.min(hist_centers)
             hist_x_max = np.max(hist_centers)
-            hist_y_max = np.max(hist_counts) * 1.1  # Add 10% padding
+            hist_y_max = max(np.max(hist_counts), np.nanmax(pdf_scaled)) * 1.1  # Add 10% padding
             
             chart2.x_axis.scaling.min = hist_x_min
             chart2.x_axis.scaling.max = hist_x_max
@@ -1914,7 +1854,7 @@ def plot_cdf_difference(data, dist_func, params, dist_name):
         n = len(sorted_data)
         
         # Empirical CDF: cumulative frequency
-        empirical_cdf = np.arange(1, n + 1) / n
+        empirical_cdf = plotting_positions(n)
         
         # Theoretical CDF from fitted distribution
         theoretical_cdf = dist_func.cdf(sorted_data, *params)
@@ -1942,17 +1882,62 @@ def plot_cdf_difference(data, dist_func, params, dist_name):
         return None
 
 
-def plot_multiple_distributions_plotly(data, results_list, log_scale=False, x_min=None, x_max=None, n_bins=100, num_distributions=10):
-    """Plot interactive cumulative distribution with hover tooltips using Plotly."""
-    # Sort data
+# Line colours in a fixed, colour-blind-safe order. A distribution keeps its colour
+# when the ranking or the number of curves changes.
+LINE_COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647']
+LINE_DASHES = ['solid', 'dash', 'dot', 'dashdot', 'longdash', 'longdashdot', 'solid', 'dash']
+MAX_CURVES = len(LINE_COLORS)
+
+
+def percentile_q(p, p10_is_high):
+    """Cumulative probability of percentile label P<p>, e.g. 10 for P10."""
+    return 1 - p / 100 if p10_is_high else p / 100
+
+
+def auto_bins(data):
+    """Histogram bin count from the data (Sturges or Freedman-Diaconis, whichever is finer)."""
+    return int(np.clip(len(np.histogram_bin_edges(data, bins='auto')) - 1, 5, 100))
+
+
+def format_number(value):
+    """Format a value with about five significant digits."""
+    if value is None or not np.isfinite(value):
+        return "N/A"
+    if value != 0 and not 1e-3 <= abs(value) < 1e7:
+        return f"{value:.4g}"
+    digits = 0 if value == 0 else int(np.floor(np.log10(abs(value))))
+    return f"{value:,.{max(0, 4 - digits)}f}"
+
+
+def round_up(value):
+    """Round up to a number with one or two significant digits that suits an axis."""
+    power = 10.0 ** np.floor(np.log10(value))
+    return next(m for m in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10) if m * power >= value * (1 - 1e-9)) * power
+
+
+def rgba(hex_color, alpha):
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
+def plot_fits(data, fits, view, title, boot=None):
+    """
+    Interactive plot of the data and one or more fits.
+
+    Parameters:
+    -----------
+    fits : list of dicts
+        name, dist_func, params and color_index. The first one also gets its
+        density, percentile lines and uncertainty band.
+    view : dict
+        separate, log_scale, x_min, x_max, n_bins, p10_is_high
+    boot : dict or None
+        Result of bootstrap_fit for the first fit
+    """
     sorted_data = np.sort(data)
-    n = len(sorted_data)
-    
-    # Determine x-axis limits
-    if x_min is None:
-        x_min = sorted_data[0]
-    if x_max is None:
-        x_max = sorted_data[-1]
+    x_min = sorted_data[0] if view['x_min'] is None else view['x_min']
+    x_max = sorted_data[-1] if view['x_max'] is None else view['x_max']
+    log_scale = view['log_scale']
     if log_scale:
         log_start = log_axis_start(sorted_data, x_min)
         if log_start is None or log_start >= x_max:
@@ -1960,533 +1945,155 @@ def plot_multiple_distributions_plotly(data, results_list, log_scale=False, x_mi
             log_scale = False
         else:
             x_min = log_start
-    
-    # Empirical inverse CDF: 1 - (i/n)
-    empirical_y = 1 - np.arange(1, n + 1) / n
-    max_cdf_val = np.max(empirical_y)
-    
-    # Calculate histogram
-    n_bins_actual = max(n_bins, 1)
-    hist_counts, hist_bins = np.histogram(data, bins=n_bins_actual, density=True, range=(x_min, x_max))
-    hist_centers = (hist_bins[:-1] + hist_bins[1:]) / 2
-    max_hist_val = np.max(hist_counts) if len(hist_counts) > 0 else 1
-    
-    # Scale histogram - initialize as empty array
-    hist_scaled = np.array([])
-    if max_hist_val > 0 and len(hist_counts) > 0:
-        hist_scaled = hist_counts / max_hist_val * max_cdf_val * 0.5
-    
-    # Filter empirical data points within x-axis range
-    mask = (sorted_data >= x_min) & (sorted_data <= x_max)
-    plot_data = sorted_data[mask]
-    plot_y = empirical_y[mask]
-    
-    # Create subplot with secondary y-axis
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
-    
-    # Get seaborn color palette for selected number of distributions
-    num_to_plot = min(num_distributions, len(results_list))
-    sns_colors = sns.color_palette("husl", num_to_plot)
-    colors = [f'#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}' 
-              for r, g, b in sns_colors]
-    # Plotly dash styles: 'solid', 'dot', 'dash', 'longdash', 'dashdot', 'longdashdot'
-    plotly_dash_styles = ['solid', 'dash', 'dot', 'dashdot', 'longdash', 'longdashdot']
-    line_styles = (plotly_dash_styles * ((num_to_plot // len(plotly_dash_styles)) + 1))[:num_to_plot]
-    
-    x_plot = np.geomspace(x_min, x_max, 500) if log_scale else np.linspace(x_min, x_max, 500)
-    
-    # Plot PDF FIRST (so it appears in the back) for best fit (rank 1)
-    # Make it exactly like the manual fit plot
-    if len(results_list) > 0:
-        try:
-            best_result = results_list[0]
-            dist_func = best_result['dist_func']
-            params = best_result['params']
-            dist_name = best_result['name']
-            rank = 1
-            
-            pdf_y = dist_func.pdf(x_plot, *params)
-            max_pdf_val = np.max(pdf_y)
-            if max_pdf_val > 0:
-                pdf_scaled = pdf_y / max_pdf_val * max_cdf_val * 0.5
-                
-                # Convert hex color to rgba for transparent fill - use same approach as manual plot
-                hex_color = colors[0].lstrip('#')
-                r = int(hex_color[0:2], 16)
-                g = int(hex_color[2:4], 16)
-                b = int(hex_color[4:6], 16)
-                fill_color_rgba = f'rgba({r}, {g}, {b}, 0.25)'  # Visible transparent fill
-                line_color_rgba = f'rgba({r}, {g}, {b}, 0.4)'  # Visible transparent line
-                
-                # Fill area for PDF - plot FIRST so it's in the back
-                fig.add_trace(
-                    go.Scatter(
-                        x=x_plot,
-                        y=pdf_scaled,
-                        mode='lines',
-                        name=f'#{rank} {dist_name} (PDF, density)',
-                        line=dict(color=line_color_rgba, dash='dash', width=1.5),
-                        fill='tozeroy',
-                        fillcolor=fill_color_rgba,
-                        yaxis='y2',
-                        showlegend=True,
-                        legendrank=100  # Push to bottom of legend
-                    ),
-                    secondary_y=True
-                )
-        except Exception as e:
-            # Don't silently fail - could help debug
-            pass
-    
-    # Plot histogram on secondary y-axis (after PDF, but still in back)
-    if max_hist_val > 0 and len(hist_centers) > 0:
-        bin_width = hist_bins[1] - hist_bins[0] if len(hist_bins) > 1 else (x_max - x_min) / n_bins_actual
-        fig.add_trace(
-            go.Bar(
-                x=hist_centers,
-                y=hist_scaled,
-                width=bin_width * 0.9,
-                name='Empirical Histogram (density)',
-                marker_color='coral',
-                opacity=0.4,
-                yaxis='y2',
-                showlegend=True
-            ),
-            secondary_y=True
-        )
-    
-    # Plot empirical data (after density functions)
-    fig.add_trace(
-        go.Scatter(
-            x=plot_data,
-            y=plot_y,
-            mode='markers',
-            name='Empirical Data',
-            marker=dict(color='red', size=6, opacity=0.7),
-            hovertemplate='<b>Value:</b> %{x:.4f}<br><b>Percentile:</b> %{y:.4%}<extra></extra>'
-        ),
-        secondary_y=False
-    )
-    
-    # Plot top distributions (up to num_distributions)
-    for idx, result in enumerate(results_list[:num_distributions]):
-        dist_func = result['dist_func']
-        params = result['params']
-        dist_name = result['name']
-        ks_stat = result['ks_stat']
-        rank = idx + 1
-        
-        try:
-            # Inverse CDF: 1 - CDF
-            model_y = 1 - dist_func.cdf(x_plot, *params)
-            
-            # Calculate percentiles for hover tooltips
-            percentile = (1 - model_y) * 100  # Convert to percentile
-            
-            # Label with rank and KS statistic
-            label = f"#{rank} {dist_name} (KS={ks_stat:.4f})"
-            
-            # Create hover text with value and percentile
-            hover_text = [f'<b>{label}</b><br>Value: {x:.4f}<br>Percentile: {p:.2f}%' 
-                         for x, p in zip(x_plot, percentile)]
-            
-            fig.add_trace(
-                go.Scatter(
-                    x=x_plot,
-                    y=model_y,
-                    mode='lines',
-                    name=label,
-                    line=dict(color=colors[idx], dash=line_styles[idx], width=max(0.5, 3-idx*0.5)),
-                    opacity=0.85,
-                    hovertemplate='<b>%{text}</b><extra></extra>',
-                    text=hover_text
-                ),
-                secondary_y=False
-            )
-            
-            # Add vertical lines for best fit (rank 1)
-            if rank == 1:
-                try:
-                    p10_val = dist_func.ppf(0.10, *params)
-                    p50_val = dist_func.ppf(0.50, *params)
-                    p90_val = dist_func.ppf(0.90, *params)
-                    
-                    # Vertical lines (not in legend)
-                    fig.add_vline(x=p10_val, line_dash="dot", line_color=colors[idx], 
-                                 line_width=2, opacity=0.6, annotation_text="P10",
-                                 annotation_position="top", showlegend=False)
-                    fig.add_vline(x=p50_val, line_dash="dash", line_color=colors[idx], 
-                                 line_width=2.5, opacity=0.7, annotation_text="P50",
-                                 annotation_position="top", showlegend=False)
-                    fig.add_vline(x=p90_val, line_dash="dot", line_color=colors[idx], 
-                                 line_width=2, opacity=0.6, annotation_text="P90",
-                                 annotation_position="top", showlegend=False)
-                except Exception:
-                    pass
-        except Exception as e:
-            st.warning(f"Could not plot {dist_name}: {e}")
-    
-    # Update axes
-    fig.update_xaxes(title_text="Value", range=[x_min, x_max])
-    fig.update_yaxes(title_text="1 - Cumulative Probability", secondary_y=False)
-    
-    # Calculate max density for y2 axis
-    max_density_val = 0
-    if max_hist_val > 0 and len(hist_scaled) > 0:
-        max_density_val = max(hist_scaled)
-    if len(results_list) > 0 and results_list[0] is not None:
-        try:
-            best_dist = results_list[0]['dist_func']
-            best_params = results_list[0]['params']
-            x_plot_check = np.linspace(x_min, x_max, 500)
-            pdf_y_check = best_dist.pdf(x_plot_check, *best_params)
-            max_pdf_val_check = np.max(pdf_y_check)
-            if max_pdf_val_check > 0:
-                pdf_scaled_check = pdf_y_check / max_pdf_val_check * max_cdf_val * 0.5
-                max_density_val = max(max_density_val, np.max(pdf_scaled_check))
-        except:
-            pass
-    
-    if max_density_val > 0:
-        fig.update_yaxes(title_text="Density (scaled)", range=[0, max_density_val * 1.5], secondary_y=True)
-    
-    # Update layout
-    fig.update_layout(
-        title=f'Top {num_to_plot} Fitted Distributions - Cumulative View (Interactive)',
-        hovermode='closest',
-        width=1000,
-        height=600,
-        showlegend=True
-    )
-    
+    space = np.geomspace if log_scale else np.linspace
+    x = space(x_min, x_max, 500)
+
+    if view['separate']:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.55, 0.45])
+        cumulative, density = dict(row=1, col=1), dict(row=2, col=1)
+    else:
+        fig = make_subplots(specs=[[{"secondary_y": True}]])
+        cumulative, density = dict(secondary_y=False), dict(secondary_y=True)
+
+    # Densities go first, so they lie behind the cumulative curves
+    in_view = sorted_data[(sorted_data >= x_min) & (sorted_data <= x_max)]
+    counts, edges = np.histogram(in_view, bins=space(x_min, x_max, view['n_bins'] + 1))
+    heights = counts / (len(data) * np.diff(edges))
+    fig.add_trace(go.Bar(
+        x=(edges[:-1] + edges[1:]) / 2, y=heights, width=np.diff(edges) * 0.96,
+        name='Data (density)', marker_color='rgba(128, 128, 128, 0.35)', customdata=np.column_stack([edges[:-1], edges[1:], counts]),
+        hovertemplate='%{customdata[0]:.5g} to %{customdata[1]:.5g}<br>%{customdata[2]} values<extra></extra>'
+    ), **density)
+    peak = heights.max()
+
+    for i, fit in enumerate(fits if view['separate'] else fits[:1]):
+        color = LINE_COLORS[fit['color_index']]
+        with np.errstate(all='ignore'):
+            pdf = fit['dist_func'].pdf(x, *fit['params'])
+        pdf[~np.isfinite(pdf)] = np.nan
+        if i == 0 and np.any(pdf > 0):
+            # A density can rise without limit at its edge; do not let that flatten the rest
+            peak = max(peak, min(np.nanmax(pdf), 3 * peak))
+        fig.add_trace(go.Scatter(
+            x=x, y=pdf, mode='lines', name=f"{fit['name']} (density)", legendgroup=fit['name'],
+            showlegend=not view['separate'],
+            line=dict(color=rgba(color, 0.6 if not view['separate'] else 1),
+                      width=1 if not view['separate'] else 2, dash=LINE_DASHES[fit['color_index']]),
+            fill='tozeroy' if i == 0 else None, fillcolor=rgba(color, 0.12),
+            hovertemplate='Value %{x:.5g}<br>Density %{y:.4g}<extra>' + fit['name'] + '</extra>'
+        ), **density)
+
+    if boot is not None and fits:
+        low, high = exceedance_band(fits[0]['dist_func'], boot, x[::5])
+        color = LINE_COLORS[fits[0]['color_index']]
+        fig.add_trace(go.Scatter(
+            x=np.concatenate([x[::5], x[::5][::-1]]), y=np.concatenate([high, low[::-1]]),
+            fill='toself', fillcolor=rgba(color, 0.18), line=dict(width=0), mode='lines',
+            name=f"{fits[0]['name']}: approx. 90% range", hoverinfo='skip'
+        ), **cumulative)
+
+    shown = (sorted_data >= x_min) & (sorted_data <= x_max)
+    fig.add_trace(go.Scatter(
+        x=sorted_data[shown], y=1 - plotting_positions(len(sorted_data))[shown], mode='markers', name='Data', cliponaxis=False,
+        marker=dict(color='#6b6b6b', size=7, opacity=0.75, line=dict(color='white', width=1)),
+        hovertemplate='Value %{x:.5g}<br>Exceeded by %{y:.1%}<extra>Data</extra>'
+    ), **cumulative)
+
+    for fit in fits:
+        fig.add_trace(go.Scatter(
+            x=x, y=fit['dist_func'].sf(x, *fit['params']), mode='lines', name=fit['name'], legendgroup=fit['name'],
+            line=dict(color=LINE_COLORS[fit['color_index']], dash=LINE_DASHES[fit['color_index']], width=2),
+            hovertemplate='Value %{x:.5g}<br>Exceeded by %{y:.1%}<extra>' + fit['name'] + '</extra>'
+        ), **cumulative)
+
+    if fits:
+        where = dict(row=1, col=1) if view['separate'] else {}
+        for p in (10, 50, 90):
+            value = fits[0]['dist_func'].ppf(percentile_q(p, view['p10_is_high']), *fits[0]['params'])
+            if np.isfinite(value) and x_min <= value <= x_max:
+                fig.add_vline(x=value, line=dict(color='#8a8a8a', width=1, dash='dot'),
+                              annotation_text=f"P{p}", annotation_position="top", **where)
+
+    fig.update_xaxes(range=[x_min, x_max])
     if log_scale:
         set_log_x_axis(fig, x_min, x_max)
-    
+    fig.update_yaxes(title_text="Probability of exceeding value", range=[-0.02, 1.02], tickformat='.0%', tick0=0, dtick=0.2, **cumulative)
+    if view['separate']:
+        fig.update_yaxes(title_text="Density", range=[0, peak * 1.08], **density)
+    else:
+        # Densities use the lower half. A round step puts their ticks on the 20% grid lines.
+        step = round_up(2 * peak / 5)
+        fig.update_yaxes(title_text="Density", range=[-0.1 * step, 5.1 * step], tick0=0, dtick=step,
+                         showgrid=False, **density)
+    if view['separate']:
+        fig.update_xaxes(title_text="Value", row=2, col=1)
+    else:
+        fig.update_xaxes(title_text="Value")
+    fig.update_layout(
+        title=title, hovermode='closest', height=720 if view['separate'] else 540, bargap=0,
+        margin=dict(t=80), legend=dict(orientation='h', yanchor='top', y=-0.12 if view['separate'] else -0.16, x=0)
+    )
     return fig
 
 
-def plot_multiple_distributions(data, results_list, log_scale=False, x_min=None, x_max=None, n_bins=100):
-    """Plot inverse cumulative distribution with top N fitted distributions and density functions."""
-    # Sort data
-    sorted_data = np.sort(data)
-    n = len(sorted_data)
-    
-    # Determine x-axis limits
-    if x_min is None:
-        x_min = sorted_data[0]
-    if x_max is None:
-        x_max = sorted_data[-1]
-    
-    # Empirical inverse CDF: 1 - (i/n)
-    empirical_y = 1 - np.arange(1, n + 1) / n
-    
-    # Create figure with twin axes for density functions
-    fig, ax = plt.subplots(figsize=(14, 8))
-    ax2 = ax.twinx()
-    
-    # Calculate histogram for empirical data (density function)
-    # Use user-specified number of bins (default 100)
-    n_bins_actual = max(n_bins, 1)  # Ensure at least 1 bin
-    hist_counts, hist_bins = np.histogram(data, bins=n_bins_actual, density=True, range=(x_min, x_max))
-    hist_centers = (hist_bins[:-1] + hist_bins[1:]) / 2
-    # Scale histogram to fit on the plot (use max of empirical inverse CDF as reference)
-    max_cdf_val = np.max(empirical_y)
-    max_hist_val = np.max(hist_counts) if len(hist_counts) > 0 else 1
-    max_density_val = 0  # Track maximum density value for axis limit
-    if max_hist_val > 0:
-        hist_scaled = hist_counts / max_hist_val * max_cdf_val * 0.5
-        max_density_val = max(max_density_val, np.max(hist_scaled))
-        # Plot histogram bars as filled area
-        bin_width = hist_bins[1] - hist_bins[0] if len(hist_bins) > 1 else (x_max - x_min) / n_bins_actual
-        ax2.bar(hist_centers, hist_scaled, width=bin_width, 
-               color='coral', alpha=0.4, label='Empirical Histogram (density)', zorder=0)
-    
-    # Filter empirical data points within x-axis range
-    mask = (sorted_data >= x_min) & (sorted_data <= x_max)
-    plot_data = sorted_data[mask]
-    plot_y = empirical_y[mask]
-    
-    # Plot empirical data (inverse CDF)
-    ax.scatter(plot_data, plot_y, color='red', s=25, alpha=0.7, 
-               label='Empirical Data', zorder=10, edgecolors='darkred', linewidths=0.5)
-    
-    # Get seaborn color palette for top 5 distributions
-    sns_colors = sns.color_palette("husl", 5)
-    colors = sns_colors
-    line_styles = ['-', '--', '-.', ':', '-']
-    line_widths = [3, 2.5, 2, 1.5, 1.5]
-    
-    x_plot = np.linspace(x_min, x_max, 500)
-    
-    # Plot PDF first (so it appears in the back) for best fit (rank 1)
-    if len(results_list) > 0:
-        try:
-            best_result = results_list[0]
-            dist_func = best_result['dist_func']
-            params = best_result['params']
-            dist_name = best_result['name']
-            
-            pdf_y = dist_func.pdf(x_plot, *params)
-            max_pdf_val = np.max(pdf_y)
-            if max_pdf_val > 0:
-                pdf_scaled = pdf_y / max_pdf_val * max_cdf_val * 0.5
-                max_density_val = max(max_density_val, np.max(pdf_scaled))
-                
-                # Use the same color as the cumulative curve (first color from palette)
-                ax2.fill_between(x_plot, 0, pdf_scaled, color=colors[0], 
-                               alpha=0.15, zorder=0, label=f'#{1} {dist_name} (PDF)')  # Very transparent, at back
-                ax2.plot(x_plot, pdf_scaled, color=colors[0], linestyle='--', 
-                        linewidth=2, alpha=0.4, zorder=1)
-        except Exception:
-            pass
-    
-    # Plot top distributions (up to 5)
-    for idx, result in enumerate(results_list[:5]):
-        dist_func = result['dist_func']
-        params = result['params']
-        dist_name = result['name']
-        ks_stat = result['ks_stat']
-        rank = idx + 1
+@st.cache_data(max_entries=64, show_spinner="Estimating uncertainty...")
+def uncertainty(data, dist_name, params):
+    """Cached bootstrap of one fit, or None if it could not be done."""
+    dist_func = next(d['func'] for d in DISTRIBUTIONS if d['name'] == dist_name)
+    return bootstrap_fit(data, dist_func, params)
+
+
+@st.cache_data(max_entries=64, show_spinner=False)
+def best_params(data, dist_name):
+    """Cached best-fit parameters of one distribution, or None."""
+    return fit_distribution(data, next(d['func'] for d in DISTRIBUTIONS if d['name'] == dist_name))[0]
+
+
+def show_metrics(items, per_row=4):
+    """Show (label, value) pairs as rows of metrics."""
+    for start in range(0, len(items), per_row):
+        for col, (label, value) in zip(st.columns(per_row), items[start:start + per_row]):
+            col.metric(label, value)
+
+
+def show_shape_help(stats_dict):
+    """Explain skewness and kurtosis, with a recommendation for this data."""
+    # Show interpretation and recommendations
+    with st.expander("Interpretation of Shape Metrics", expanded=False):
+        st.markdown("""
+        **Skewness** and **Kurtosis** describe the *shape* of your dataset beyond mean and variance.
         
-        try:
-            # Inverse CDF: 1 - CDF
-            model_y = 1 - dist_func.cdf(x_plot, *params)
-            
-            # Label with rank and KS statistic
-            label = f"#{rank} {dist_name} (KS={ks_stat:.4f})"
-            
-            ax.plot(x_plot, model_y, 
-                   color=colors[idx], 
-                   linestyle=line_styles[idx],
-                   linewidth=line_widths[idx],
-                   label=label,
-                   zorder=9-idx,  # Best fit on top
-                   alpha=0.85)
-            
-            # Add percentile and mean points for the best fit (rank 1)
-            if rank == 1:
-                try:
-                    # Calculate percentiles and mean
-                    p10_val = dist_func.ppf(0.10, *params)
-                    p50_val = dist_func.ppf(0.50, *params)
-                    p90_val = dist_func.ppf(0.90, *params)
-                    mean_val = dist_func.mean(*params)
-                    
-                    # Calculate y values on the cumulative curve
-                    p10_y = 1 - dist_func.cdf(p10_val, *params)
-                    p50_y = 1 - dist_func.cdf(p50_val, *params)
-                    p90_y = 1 - dist_func.cdf(p90_val, *params)
-                    mean_y = 1 - dist_func.cdf(mean_val, *params)
-                    
-                    # Plot points
-                    ax.scatter([p10_val], [p10_y], color=colors[idx], s=100, marker='o', 
-                             edgecolors='white', linewidths=1.5, zorder=15, label='P10')
-                    ax.scatter([p50_val], [p50_y], color=colors[idx], s=120, marker='s', 
-                             edgecolors='white', linewidths=1.5, zorder=15, label='P50 (Median)')
-                    ax.scatter([p90_val], [p90_y], color=colors[idx], s=100, marker='^', 
-                             edgecolors='white', linewidths=1.5, zorder=15, label='P90')
-                    ax.scatter([mean_val], [mean_y], color=colors[idx], s=100, marker='D', 
-                             edgecolors='white', linewidths=1.5, zorder=15, label='Mean')
-                    
-                    # Add vertical lines for P10, P50, P90 (not in legend)
-                    ax.axvline(x=p10_val, color=colors[idx], linestyle=':', linewidth=2, 
-                              alpha=0.6, zorder=14)
-                    ax.axvline(x=p50_val, color=colors[idx], linestyle='--', linewidth=2.5, 
-                              alpha=0.7, zorder=14)
-                    ax.axvline(x=p90_val, color=colors[idx], linestyle=':', linewidth=2, 
-                              alpha=0.6, zorder=14)
-                    
-                    # Add text labels
-                    ax.annotate('P10', (p10_val, p10_y), xytext=(5, 5), 
-                              textcoords='offset points', fontsize=8, color=colors[idx], 
-                              fontweight='bold', zorder=16)
-                    ax.annotate('P50', (p50_val, p50_y), xytext=(5, 5), 
-                              textcoords='offset points', fontsize=8, color=colors[idx], 
-                              fontweight='bold', zorder=16)
-                    ax.annotate('P90', (p90_val, p90_y), xytext=(5, -15), 
-                              textcoords='offset points', fontsize=8, color=colors[idx], 
-                              fontweight='bold', zorder=16)
-                    ax.annotate('Mean', (mean_val, mean_y), xytext=(5, 5), 
-                              textcoords='offset points', fontsize=8, color=colors[idx], 
-                              fontweight='bold', zorder=16)
-                    
-                except Exception as e:
-                    pass  # Silently skip if percentiles can't be calculated
-        except Exception as e:
-            st.warning(f"Could not plot {dist_name}: {e}")
-    
-    # Set x-axis limits
-    ax.set_xlim(x_min, x_max)
-    
-    # Set log scale if requested
-    if log_scale:
-        ax.set_xscale('log')
-    
-    ax.set_xlabel('Value', fontsize=13)
-    ax.set_ylabel('1 - Cumulative Probability', fontsize=13)
-    ax.set_title('Top 5 Fitted Distributions - Cumulative View with Density Functions', fontsize=15, fontweight='bold')
-    ax.legend(loc='upper left', fontsize=10, framealpha=0.9)
-    ax2.set_ylabel('Density (scaled)', fontsize=13, color='#8B7355')
-    ax2.tick_params(axis='y', labelcolor='#8B7355')
-    # Set density axis maximum to 50% larger than auto value
-    if max_density_val > 0:
-        ax2.set_ylim(0, max_density_val * 1.5)
-    ax2.legend(loc='upper right', fontsize=10, framealpha=0.9)
-    ax.grid(True, alpha=0.3, linestyle='--')
-    
-    plt.tight_layout()
-    return fig
-
-
-def plot_inverse_cdf(data, dist_func=None, params=None, dist_name=None, 
-                     show_pdf=False, log_scale=False, x_min=None, x_max=None, n_bins=100):
-    """Plot inverse cumulative distribution (1 - CDF) with density functions."""
-    # Sort data
-    sorted_data = np.sort(data)
-    n = len(sorted_data)
-    
-    # Determine x-axis limits
-    if x_min is None:
-        x_min = sorted_data[0]
-    if x_max is None:
-        x_max = sorted_data[-1]
-    
-    # Empirical inverse CDF: 1 - (i/n)
-    empirical_y = 1 - np.arange(1, n + 1) / n
-    
-    # Create figure with twin axes for density functions
-    fig, ax1 = plt.subplots(figsize=(12, 6))
-    ax2 = ax1.twinx()
-    
-    # Filter empirical data points within x-axis range
-    mask = (sorted_data >= x_min) & (sorted_data <= x_max)
-    plot_data = sorted_data[mask]
-    plot_y = empirical_y[mask]
-    
-    # Plot empirical data (inverse CDF)
-    ax1.scatter(plot_data, plot_y, color='red', s=20, alpha=0.6, 
-               label='Empirical (1 - CDF)', zorder=3)
-    
-    # Calculate histogram for empirical data (density function)
-    # Use user-specified number of bins (default 100)
-    n_bins_actual = max(n_bins, 1)  # Ensure at least 1 bin
-    hist_counts, hist_bins = np.histogram(data, bins=n_bins_actual, density=True, range=(x_min, x_max))
-    hist_centers = (hist_bins[:-1] + hist_bins[1:]) / 2
-    # Scale histogram to fit on the plot (use max of empirical inverse CDF as reference)
-    max_cdf_val = np.max(empirical_y)
-    max_hist_val = np.max(hist_counts) if len(hist_counts) > 0 else 1
-    max_density_val = 0  # Track maximum density value for axis limit
-    if max_hist_val > 0:
-        hist_scaled = hist_counts / max_hist_val * max_cdf_val * 0.5  # Changed from 0.3 to 0.5
-        max_density_val = max(max_density_val, np.max(hist_scaled))
-        # Plot histogram bars as filled area
-        bin_width = hist_bins[1] - hist_bins[0] if len(hist_bins) > 1 else (x_max - x_min) / n_bins_actual
-        ax2.bar(hist_centers, hist_scaled, width=bin_width, 
-               color='coral', alpha=0.4, label='Empirical Histogram (density)', zorder=0)
-    
-    # Plot fitted distribution if provided
-    if dist_func is not None and params is not None:
-        x_plot = np.linspace(x_min, x_max, 500)
-        try:
-            # Get seaborn color for this distribution
-            sns_color = sns.color_palette("husl", 6)[0]  # First color from palette
-            
-            # PDF (density function) - plot first so it's in the back
-            try:
-                pdf_y = dist_func.pdf(x_plot, *params)
-                # Normalize PDF for visualization
-                max_pdf_val = np.max(pdf_y)
-                if max_pdf_val > 0:
-                    # Scale PDF to match histogram scaling (50% of CDF range)
-                    pdf_scaled = pdf_y / max_pdf_val * max_cdf_val * 0.5
-                    max_density_val = max(max_density_val, np.max(pdf_scaled))
-                    # Fill area under PDF curve - very transparent, at back
-                    ax2.fill_between(x_plot, 0, pdf_scaled, color=sns_color, 
-                                    alpha=0.15, zorder=0, label=f'Model: {dist_name} (PDF, density)')
-                    ax2.plot(x_plot, pdf_scaled, color=sns_color, linestyle='--', 
-                            linewidth=2, alpha=0.4, zorder=1)
-            except Exception as e:
-                st.warning(f"Could not plot PDF: {e}")
-            
-            # Inverse CDF: 1 - CDF - plot after PDF
-            model_y = 1 - dist_func.cdf(x_plot, *params)
-            ax1.plot(x_plot, model_y, color=sns_color, linewidth=2, 
-                    label=f'Model: {dist_name} (1 - CDF)', zorder=2)
-            
-            # Add percentile and mean points on the cumulative curve
-            try:
-                # Calculate percentiles and mean
-                p10_val = dist_func.ppf(0.10, *params)
-                p50_val = dist_func.ppf(0.50, *params)
-                p90_val = dist_func.ppf(0.90, *params)
-                mean_val = dist_func.mean(*params)
-                
-                # Calculate y values on the cumulative curve
-                p10_y = 1 - dist_func.cdf(p10_val, *params)
-                p50_y = 1 - dist_func.cdf(p50_val, *params)
-                p90_y = 1 - dist_func.cdf(p90_val, *params)
-                mean_y = 1 - dist_func.cdf(mean_val, *params)
-                
-                # Get seaborn color for markers
-                sns_color_markers = sns.color_palette("husl", 6)[0]
-                
-                # Plot points with different markers
-                ax1.scatter([p10_val], [p10_y], color=sns_color_markers, s=100, marker='o', 
-                           edgecolors='white', linewidths=1.5, zorder=10, label='P10')
-                ax1.scatter([p50_val], [p50_y], color=sns_color_markers, s=120, marker='s', 
-                           edgecolors='white', linewidths=1.5, zorder=10, label='P50 (Median)')
-                ax1.scatter([p90_val], [p90_y], color=sns_color_markers, s=100, marker='^', 
-                           edgecolors='white', linewidths=1.5, zorder=10, label='P90')
-                ax1.scatter([mean_val], [mean_y], color=sns_color_markers, s=100, marker='D', 
-                           edgecolors='white', linewidths=1.5, zorder=10, label='Mean')
-                
-                # Add vertical lines for P10, P50, P90 (not in legend)
-                ax1.axvline(x=p10_val, color=sns_color_markers, linestyle=':', linewidth=2, 
-                           alpha=0.6, zorder=9)
-                ax1.axvline(x=p50_val, color=sns_color_markers, linestyle='--', linewidth=2.5, 
-                           alpha=0.7, zorder=9)
-                ax1.axvline(x=p90_val, color=sns_color_markers, linestyle=':', linewidth=2, 
-                           alpha=0.6, zorder=9)
-                
-                # Add text labels
-                ax1.annotate('P10', (p10_val, p10_y), xytext=(5, 5), 
-                           textcoords='offset points', fontsize=9, color=sns_color_markers, 
-                           fontweight='bold', zorder=11)
-                ax1.annotate('P50', (p50_val, p50_y), xytext=(5, 5), 
-                           textcoords='offset points', fontsize=9, color=sns_color_markers, 
-                           fontweight='bold', zorder=11)
-                ax1.annotate('P90', (p90_val, p90_y), xytext=(5, -15), 
-                           textcoords='offset points', fontsize=9, color=sns_color_markers, 
-                           fontweight='bold', zorder=11)
-                ax1.annotate('Mean', (mean_val, mean_y), xytext=(5, 5), 
-                           textcoords='offset points', fontsize=9, color=sns_color_markers, 
-                           fontweight='bold', zorder=11)
-            except Exception as e:
-                pass  # Silently skip if percentiles can't be calculated
-        except Exception as e:
-            st.warning(f"Could not plot distribution: {e}")
-    
-    # Set x-axis limits
-    ax1.set_xlim(x_min, x_max)
-    
-    # Set log scale if requested
-    if log_scale:
-        ax1.set_xscale('log')
-    
-    ax1.set_xlabel('Value', fontsize=12)
-    ax1.set_ylabel('1 - Cumulative Probability', fontsize=12)
-    ax1.set_title('Inverse Cumulative Distribution Plot with Density Functions', fontsize=14, fontweight='bold')
-    ax1.legend(loc='upper left')
-    ax2.set_ylabel('Density (scaled)', fontsize=12, color='#8B7355')
-    ax2.tick_params(axis='y', labelcolor='#8B7355')
-    # Set density axis maximum to 50% larger than auto value
-    if max_density_val > 0:
-        ax2.set_ylim(0, max_density_val * 1.5)
-    ax2.legend(loc='upper right')
-    ax1.grid(True, alpha=0.3)
-    
-    plt.tight_layout()
-    return fig
+        | Metric | Interpretation | Typical Distribution |
+        |:--------|:----------------|:---------------------|
+        | **Skewness ≈ 0** | Symmetric distribution | Normal |
+        | **Skewness > 0** | Right-skewed (long tail to the right) | Lognormal, Gamma, Weibull |
+        | **Skewness < 0** | Left-skewed (long tail to the left) | Beta (left-skewed) |
+        | **Kurtosis ≈ 0** | Normal-like tails | Normal |
+        | **Kurtosis > 0** | Heavy tails, peaked center | Lognormal, Pareto |
+        | **Kurtosis < 0** | Flat or light tails | Uniform, Triangular |
+        
+        **In short:**  
+        - A *high positive skewness* suggests testing right-skewed distributions (e.g. Lognormal, Gamma, or Inverse Gaussian).  
+        - A *high kurtosis* value (>3 if Pearson definition) implies heavier tails and potential outliers.  
+        - A *negative kurtosis* indicates thinner tails (less variability at extremes), suggesting Uniform or Triangular distributions.
+        
+        **Heavy-tailed distributions:** Burr, Pareto, GEV, and Inverse Gaussian are useful when your data includes extreme outliers, very long tails, or rare high values.
+        """)
+        
+        # Dynamic recommendations based on skewness
+        skewness = stats_dict['Skewness']
+        kurtosis = stats_dict['Kurtosis']
+        if skewness > 1:
+            st.info("💡 **Recommendation:** Your data is strongly right-skewed. Try Lognormal, Gamma, or Inverse Gaussian distributions.")
+        elif skewness < -1:
+            st.info("💡 **Recommendation:** Your data is left-skewed. Consider Beta or distributions with left-skew capability.")
+        elif abs(skewness) < 0.5:
+            if kurtosis < -0.5:
+                st.info("💡 **Recommendation:** Your data is relatively symmetric with light tails. Normal, Logistic, or Uniform distributions may be good starting points.")
+            else:
+                st.info("💡 **Recommendation:** Your data is relatively symmetric. Normal or Logistic distributions may be good starting points.")
+        else:
+            st.info("💡 **Recommendation:** Your data shows moderate skewness. Consider a variety of distributions and compare fits.")
 
 
 # Sidebar for data input
@@ -2680,709 +2287,323 @@ with st.sidebar:
             if not np.array_equal(st.session_state.data, data_input):
                 # Fits and slider positions belong to the previous data
                 for key in list(st.session_state.keys()):
-                    if key in ('fit_results', 'num_distributions_to_show') or key.startswith(('slider_', 'number_')):
+                    if key in ('fit_results', 'num_curves', 'num_export', 'detail_distribution', 'manual_distribution',
+                               'show_uncertainty', 'n_bins', 'auto_x', 'x_min', 'x_max') or key.startswith(('slider_', 'number_')):
                         del st.session_state[key]
             st.session_state.data = data_input
             st.session_state.data_valid = True
             st.info(f"{len(data_input)} valid data points ready")
 
-# Main content
-if st.session_state.data_valid and st.session_state.data is not None:
+# Display settings, shared by all tabs
+data_ready = st.session_state.data_valid and st.session_state.data is not None
+if data_ready:
     data = st.session_state.data
-    
-    # Descriptive Statistics
-    st.header("Descriptive Statistics")
-    stats_dict = calculate_statistics(data)
-    
-    # Custom CSS for better metric labels
-    st.markdown("""
-    <style>
-    .big-label {
-        font-size: 14px;
-        font-weight: 600;
-        color: #262730;
-        margin-bottom: 0.25rem;
-    }
-    .big-value {
-        font-size: 24px;
-        font-weight: 700;
-        color: #1f77b4;
-    }
-    </style>
-    """, unsafe_allow_html=True)
-    
-    # Display statistics in requested order: count, mean, mode, min, P10, P50, P90, max
-    # Using 3 columns for better balance
-    col1, col2, col3 = st.columns(3)
-    
-    with col1:
-        st.markdown(f'<div class="big-label">Count</div><div class="big-value">{stats_dict["Count"]:,}</div>', unsafe_allow_html=True)
-        st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown(f'<div class="big-label">Mean</div><div class="big-value">{stats_dict["Mean"]:.4f}</div>', unsafe_allow_html=True)
-        st.markdown("<br>", unsafe_allow_html=True)
-        mode_val = f"{stats_dict['Mode']:.4f}" if not np.isnan(stats_dict['Mode']) else "N/A"
-        st.markdown(f'<div class="big-label">Mode</div><div class="big-value">{mode_val}</div>', unsafe_allow_html=True)
-    
-    with col2:
-        st.markdown(f'<div class="big-label">Minimum</div><div class="big-value">{stats_dict["Minimum"]:.4f}</div>', unsafe_allow_html=True)
-        st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown(f'<div class="big-label">P10</div><div class="big-value">{stats_dict["P10"]:.4f}</div>', unsafe_allow_html=True)
-        st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown(f'<div class="big-label">P50 (Median)</div><div class="big-value">{stats_dict["P50 (Median)"]:.4f}</div>', unsafe_allow_html=True)
-    
-    with col3:
-        st.markdown(f'<div class="big-label">P90</div><div class="big-value">{stats_dict["P90"]:.4f}</div>', unsafe_allow_html=True)
-        st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown(f'<div class="big-label">Maximum</div><div class="big-value">{stats_dict["Maximum"]:.4f}</div>', unsafe_allow_html=True)
-    
-    # Display skewness, kurtosis, and std dev in Data Shape Characteristics section
-    st.subheader("Data Shape Characteristics")
-    col_shape1, col_shape2, col_shape3 = st.columns(3)
-    with col_shape1:
-        st.markdown(f'<div class="big-label">Standard Deviation</div><div class="big-value">{stats_dict["Std Dev"]:.4f}</div>', unsafe_allow_html=True)
-    with col_shape2:
-        st.markdown(f'<div class="big-label">Skewness</div><div class="big-value">{stats_dict["Skewness"]:.2f}</div>', unsafe_allow_html=True)
-    with col_shape3:
-        st.markdown(f'<div class="big-label">Kurtosis</div><div class="big-value">{stats_dict["Kurtosis"]:.2f}</div>', unsafe_allow_html=True)
-    
-    # Show interpretation and recommendations
-    with st.expander("Interpretation of Shape Metrics", expanded=False):
-        st.markdown("""
-        **Skewness** and **Kurtosis** describe the *shape* of your dataset beyond mean and variance.
-        
-        | Metric | Interpretation | Typical Distribution |
-        |:--------|:----------------|:---------------------|
-        | **Skewness ≈ 0** | Symmetric distribution | Normal |
-        | **Skewness > 0** | Right-skewed (long tail to the right) | Lognormal, Gamma, Weibull |
-        | **Skewness < 0** | Left-skewed (long tail to the left) | Beta (left-skewed) |
-        | **Kurtosis ≈ 0** | Normal-like tails | Normal |
-        | **Kurtosis > 0** | Heavy tails, peaked center | Lognormal, Pareto |
-        | **Kurtosis < 0** | Flat or light tails | Uniform, Triangular |
-        
-        **In short:**  
-        - A *high positive skewness* suggests testing right-skewed distributions (e.g. Lognormal, Gamma, or Inverse Gaussian).  
-        - A *high kurtosis* value (>3 if Pearson definition) implies heavier tails and potential outliers.  
-        - A *negative kurtosis* indicates thinner tails (less variability at extremes), suggesting Uniform or Triangular distributions.
-        
-        **Heavy-tailed distributions:** Burr, Pareto, GEV, and Inverse Gaussian are useful when your data includes extreme outliers, very long tails, or rare high values.
-        """)
-        
-        # Dynamic recommendations based on skewness
-        skewness = stats_dict['Skewness']
-        kurtosis = stats_dict['Kurtosis']
-        if skewness > 1:
-            st.info("💡 **Recommendation:** Your data is strongly right-skewed. Try Lognormal, Gamma, or Inverse Gaussian distributions.")
-        elif skewness < -1:
-            st.info("💡 **Recommendation:** Your data is left-skewed. Consider Beta or distributions with left-skew capability.")
-        elif abs(skewness) < 0.5:
-            if kurtosis < -0.5:
-                st.info("💡 **Recommendation:** Your data is relatively symmetric with light tails. Normal, Logistic, or Uniform distributions may be good starting points.")
-            else:
-                st.info("💡 **Recommendation:** Your data is relatively symmetric. Normal or Logistic distributions may be good starting points.")
-        else:
-            st.info("💡 **Recommendation:** Your data shows moderate skewness. Consider a variety of distributions and compare fits.")
-    
-    # Automatic Distribution Fitting
-    st.header("Automatic Distribution Fitting")
-    
-    if st.button("Fit Distributions", type="primary"):
-        with st.spinner("Fitting distributions..."):
-            results = rank_distributions(data)
-            
+    with st.sidebar:
+        st.header("Display")
+        p10_is_high = st.radio(
+            "Percentile convention",
+            ["P10 is the low value", "P10 is the high value"],
+            key="percentile_convention",
+            help="Low: 10% of values lie below P10 (statistics). High: 10% of values lie above P10 "
+                 "(common in petroleum resource reporting). Applies to every P-value label, also in the Excel report."
+        ) == "P10 is the high value"
+        layout = st.radio("Plot layout", ["Combined", "Separate cumulative and density"], key="plot_layout")
+        show_uncertainty = st.checkbox(
+            "Show uncertainty ranges",
+            value=len(data) <= 2000,
+            key="show_uncertainty",
+            help="Refits 199 simulated samples for the best fit and the one you select. Off by default above 2,000 values, where it can take several seconds."
+        )
+        with st.expander("Plot options"):
+            log_scale = st.checkbox("Log scale (x-axis)", key="log_scale")
+            n_bins = st.number_input("Number of bins", min_value=1, max_value=500, value=auto_bins(data), step=1, key="n_bins",
+                                     help="Starts at an automatic choice for your data")
+            x_min = x_max = None
+            if not st.checkbox("Automatic x-axis range", value=True, key="auto_x"):
+                x_min = st.number_input("X-axis min", value=float(np.min(data)), key="x_min")
+                x_max = st.number_input("X-axis max", value=float(np.max(data)), key="x_max")
+                if x_min >= x_max:
+                    st.warning("The x-axis max must be larger than the min. Using the automatic range.")
+                    x_min = x_max = None
+    view = dict(separate=layout != "Combined", log_scale=log_scale, x_min=x_min, x_max=x_max,
+                n_bins=int(n_bins), p10_is_high=p10_is_high)
+    stats_dict = calculate_statistics(data, p10_is_high)
+
+tab_data, tab_fit, tab_details, tab_manual, tab_export, tab_help = st.tabs(
+    ["Data", "Fit and compare", "Fit details", "Manual fit", "Export", "Help"])
+
+with tab_help:
+    show_help()
+
+results = None
+if data_ready:
+    with tab_data:
+        st.header("Descriptive Statistics")
+        show_metrics([
+            ("Count", f"{stats_dict['Count']:,}"),
+            ("Minimum", format_number(stats_dict['Minimum'])),
+            ("Mean", format_number(stats_dict['Mean'])),
+            ("Maximum", format_number(stats_dict['Maximum'])),
+            ("P10", format_number(stats_dict['P10'])),
+            ("P50 (Median)", format_number(stats_dict['P50 (Median)'])),
+            ("P90", format_number(stats_dict['P90'])),
+            ("Mode (smoothed)", format_number(stats_dict['Mode'])),
+            ("Standard deviation", format_number(stats_dict['Std Dev'])),
+            ("Skewness", f"{stats_dict['Skewness']:.2f}"),
+            ("Excess kurtosis", f"{stats_dict['Kurtosis']:.2f}"),
+        ])
+        st.plotly_chart(plot_fits(data, [], view, "Your data"), width="stretch", key="data_plot")
+        show_shape_help(stats_dict)
+
+    with tab_fit:
+        if st.button("Fit Distributions", type="primary"):
+            with st.spinner("Fitting distributions..."):
+                results = rank_distributions(data)
             if results:
+                for i, result in enumerate(results):
+                    result['color_index'] = i % MAX_CURVES
                 st.session_state.fit_results = results
-                st.success(f"Fitted {len(results)} distributions")
+                st.session_state.manual_distribution = results[0]['name']
                 fitted = {result['name'] for result in results}
                 left_out = [d['name'] for d in DISTRIBUTIONS if d['name'] not in fitted]
                 if left_out:
                     st.warning(f"Left out, because no fit covers all the data: {', '.join(left_out)}")
             else:
                 st.error("Failed to fit any distributions")
-    
-    # Display ranking results
-    if 'fit_results' in st.session_state:
-        rank_by = st.radio(
-            "Rank by",
-            ["AIC", "KS statistic"],
-            horizontal=True,
-            key="rank_by",
-            help="AIC allows for the number of parameters. The KS statistic does not, so it favours flexible distributions."
-        )
-        results = sort_results(st.session_state.fit_results, rank_by)
-        
-        # Number of distributions to show selector
-        max_results = len(results)
-        num_distributions = st.number_input(
-            "Number of distributions to show",
-            min_value=1,
-            max_value=max_results,
-            value=min(10, max_results),
-            step=1,
-            key="num_distributions_to_show",
-            help=f"Select how many of the top {max_results} fitted distributions to display (default: 10)"
-        )
-        
-        # Plot with selected number of distributions
-        st.subheader(f"Top {num_distributions} Fitted Distributions - Cumulative Comparison")
-        
-        # Plot options
-        with st.expander("Plot Options", expanded=False):
-            col_opt1, col_opt2, col_opt3 = st.columns(3)
-            with col_opt1:
-                use_auto_x = st.checkbox("Auto x-axis range", value=True, key="auto_x_best")
-                if not use_auto_x:
-                    data_min = float(np.min(data))
-                    data_max = float(np.max(data))
-                    x_min_best = st.number_input("X-axis Min", value=data_min, key="x_min_best")
-                    x_max_best = st.number_input("X-axis Max", value=data_max, key="x_max_best")
-                else:
-                    x_min_best = None
-                    x_max_best = None
-            with col_opt2:
-                n_bins_best = st.number_input("Number of bins", min_value=1, value=100, step=1, key="n_bins_best")
-            with col_opt3:
-                log_scale = st.checkbox("Log scale (x-axis)", value=False, key="best_fit_log")
-        
-        # Show interactive Plotly plot with hover
-        fig_plotly = plot_multiple_distributions_plotly(data, results, log_scale=log_scale, 
-                                                        x_min=x_min_best, x_max=x_max_best, n_bins=n_bins_best,
-                                                        num_distributions=num_distributions)
-        st.plotly_chart(fig_plotly, width="stretch")
-        
-        # Detailed ranking results table
-        st.subheader(f"Detailed Results (ranked by {rank_by})")
-        
-        # Excel Export Button
-        st.markdown("---")
-        if OPENPYXL_AVAILABLE:
-            # Beta notice
-            st.info("**Note:** Excel export feature is currently in **BETA**. Charts may not display correctly in all Excel versions. All data is available in the exported file for manual chart creation if needed.")
-            
-            col_exp1, col_exp2 = st.columns([1, 4])
-            with col_exp1:
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                # The file is built on click. The defaults keep the values shown now.
-                st.download_button(
-                    label="Download Excel Report (BETA)",
-                    data=lambda data=data, results=results, stats_dict=stats_dict, n=num_distributions:
-                        create_excel_export(data, results, stats_dict, num_distributions=n),
-                    file_name=f"FitFitFitter_Report_{timestamp}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    help="Download comprehensive Excel report with all data, statistics, and fitted curves. Note: This feature is in BETA.",
-                    type="primary",
-                    width="stretch"
-                )
-            with col_exp2:
-                st.caption("Export includes: Report summary, raw data, fitted curves, statistics, and quantiles. All data is formatted and ready for Excel charts. **BETA**: Charts may require manual creation in some Excel versions.")
+
+        results = st.session_state.get('fit_results')
+        if not results:
+            st.info("Click **Fit Distributions** to fit 24 distributions to your data.")
         else:
-            st.warning("Excel export requires openpyxl. Install with: pip install openpyxl")
-        
-        # Show top distributions (based on selection)
-        top_n = min(num_distributions, len(results))
-        
-        for i, result in enumerate(results[:top_n]):
-            # Get interpretations
-            ks_label, ks_desc = interpret_ks_statistic(result['ks_stat'])
-            p_label, p_desc = interpret_p_value(result['p_value'])
-            
-            with st.expander(f"#{i+1}: {result['name']} (KS = {result['ks_stat']:.4f}) - {ks_label}", 
-                           expanded=(i == 0)):
-                # Statistics section
-                col1, col2, col3 = st.columns(3)
-                with col1:
-                    st.write(f"**Rank:** {i+1}")
-                    st.write(f"**KS Statistic:** {result['ks_stat']:.6f}")
-                    st.caption(f"**{ks_label}**: {ks_desc}")
-                    st.write(f"**P-value:** {result['p_value']:.6f}")
-                    st.caption(f"**{p_label}**: {p_desc}")
-                    
-                    # Corrected p-value, on request because it refits many times
-                    if st.button("Calculate corrected p-value", key=f"bootstrap_{result['name']}",
-                                 help="Simulates 199 samples from this fit and refits each one. Takes up to about 10 seconds."):
-                        with st.spinner("Refitting simulated samples..."):
-                            result['p_corrected'] = bootstrap_ks_pvalue(data, result['dist_func'], result['params'])
-                    if 'p_corrected' in result:
-                        pc_label, pc_desc = interpret_corrected_p_value(result['p_corrected'])
-                        st.write(f"**Corrected P-value:** {result['p_corrected']:.3f}")
-                        st.caption(f"**{pc_label}**: {pc_desc}")
-                
-                with col2:
-                    # Display AIC with interpretation
-                    aic = result.get('aic', np.nan)
-                    if not np.isnan(aic):
-                        aic_label, aic_desc = interpret_aic(aic)
-                        st.write(f"**AIC:** {aic:.2f}")
-                        st.caption(f"**{aic_label}**: {aic_desc}")
-                    else:
-                        st.write(f"**AIC:** N/A")
-                    
-                    # Display Chi-square with interpretation
-                    chi2_stat = result.get('chi2_stat', np.nan)
-                    chi2_pvalue = result.get('chi2_pvalue', np.nan)
-                    if not np.isnan(chi2_stat) and not np.isnan(chi2_pvalue):
-                        chi2_label, chi2_desc = interpret_chi2(chi2_pvalue)
-                        st.write(f"**Chi-square:** {chi2_stat:.4f} (p={chi2_pvalue:.4f})")
-                        st.caption(f"**{chi2_label}**: {chi2_desc}")
-                    else:
-                        st.write(f"**Chi-square:** N/A")
-                
-                with col3:
-                    # Display Anderson-Darling
-                    ad_stat = result.get('ad_stat', np.nan)
-                    if not np.isnan(ad_stat):
-                        st.write(f"**Anderson-Darling:** {ad_stat:.4f}")
-                    else:
-                        st.write(f"**Anderson-Darling:** N/A")
-                    
-                    st.write(f"**Parameters:** {format_params(result['name'], result['params'])}")
-                
-                # Visual Diagnostics Section
-                st.markdown("---")
-                st.subheader("Visual Diagnostics")
-                
-                st.info("""
-                **Q-Q plots (Quantile-Quantile):** Good fit = points lie on diagonal line. Deviations indicate poor fit, especially in tails.
-                
-                **P-P plots (Probability-Probability):** Good fit = line closely follows diagonal. Shows how well cumulative probabilities match.
-                
-                **Histogram + PDF Overlay:** Shows how well the fitted distribution models observation frequency. Good fit = histogram bars align with PDF curve.
-                
-                **CDF Difference Plot:** Plots the difference between theoretical and empirical CDFs. Perfect fit = flat line at y=0 (x-axis). Deviations above/below zero indicate over/under-estimation of cumulative probabilities.
-                
-                Use these plots to visually inspect fit quality. Deviations from diagonal indicate poor fit in tails (Q-Q) or general shape (P-P). CDF difference plot shows systematic biases in cumulative probability estimation.
-                """)
-                
-                # Create diagnostic plots
-                dist_func = result['dist_func']
-                params = result['params']
-                dist_name = result['name']
-                
-                diag_cols = [*st.columns(2), *st.columns(2)]
-                for diag_col, kind in zip(diag_cols, DIAGNOSTIC_PLOTS):
-                    with diag_col:
-                        png = diagnostic_png(kind, data, dist_name, params)
-                        if png:
-                            st.image(png, width="stretch")
-                        else:
-                            st.info(f"{kind} not available")
-                
-                # Formula Section
-                st.markdown("---")
-                st.subheader("Distribution Formula")
-                
-                formula_col1, formula_col2 = st.columns(2)
-                
-                with formula_col1:
-                    st.write("**LaTeX Formula:**")
-                    latex_formula = get_distribution_formula(dist_name, params, 'latex')
-                    st.markdown(latex_formula)
-                
-                with formula_col2:
-                    st.write("**Excel Formula:**")
-                    excel_formula = get_distribution_formula(dist_name, params, 'excel')
-                    st.code(excel_formula, language=None)
-                    st.caption("Replace 'x' with your variable cell reference (e.g., A1)")
-                
-                st.caption("""
-                **How to Use in Excel:** Copy the Excel formula above, replace 'x' with your cell reference (e.g., A1), and paste into a cell to get the PDF value. 
-                Note: For Lognormal, Excel uses μ and σ of the logarithm. The formulas include the fitted location and scale.
-                """)
-        
-        # Separator
-        st.markdown("---")
-        st.markdown("")
-    
-    # Interactive Manual Fit Section
-    st.header("Interactive Manual Fit")
-    
-    # Distribution selector
-    dist_names = [d['name'] for d in DISTRIBUTIONS]
-    selected_dist_name = st.selectbox(
-        "Select Distribution:",
-        dist_names,
-        index=0
-    )
-    
-    # Get distribution function
-    selected_dist = next(d['func'] for d in DISTRIBUTIONS if d['name'] == selected_dist_name)
-    
-    # Get parameter names and bounds
-    param_names = get_param_names(selected_dist_name)
-    bounds = get_default_bounds(selected_dist_name, data)
-    
-    # Create sliders for parameters
-    st.subheader("Adjust Parameters")
-    params_dict = {}
-    
-    # Use columns for better layout
-    num_params = len(param_names)
-    if num_params <= 4:
-        cols = st.columns(num_params)
-    else:
-        cols = st.columns(4)
-    
-    for idx, param_name in enumerate(param_names):
-        col_idx = idx % 4
-        with cols[col_idx]:
-            if param_name in bounds:
-                min_val, max_val = bounds[param_name]
-                default_val = (min_val + max_val) / 2
-                
-                # Keys for widget synchronization
-                number_input_key = f"number_{selected_dist_name}_{param_name}"
-                slider_key = f"slider_{selected_dist_name}_{param_name}"
-                
-                # Initialize session state with default value (only if not already set)
-                if number_input_key not in st.session_state:
-                    st.session_state[number_input_key] = float(default_val)
-                
-                # Get current value from session state
-                current_val = st.session_state[number_input_key]
-                
-                # Calculate what the slider should display (clamped to its range)
-                # This is just for visual display - doesn't affect the actual parameter value
-                slider_display_val = max(min_val, min(max_val, float(current_val)))
-                
-                # Track previous slider value to detect user interaction
-                slider_prev_key = f"{slider_key}_prev"
-                if slider_prev_key not in st.session_state:
-                    st.session_state[slider_prev_key] = float(slider_display_val)
-                
-                # Slider for quick adjustment (constrained to initial bounds, secondary control)
-                slider_value = st.slider(
-                    f"{param_name} (slider)",
-                    min_value=float(min_val),
-                    max_value=float(max_val),
-                    value=float(slider_display_val),
-                    step=float((max_val - min_val) / 100) if (max_val - min_val) > 0 else 0.01,
-                    key=slider_key,
-                    help=f"Quick adjustment slider within range [{min_val:.4f}, {max_val:.4f}]. Use manual input below for values outside this range."
-                )
-                
-                # Check if user actively moved the slider (compared to previous value)
-                slider_was_moved = abs(slider_value - st.session_state[slider_prev_key]) > 1e-6
-                
-                # Update previous slider value for next iteration
-                st.session_state[slider_prev_key] = float(slider_value)
-                
-                # If slider was moved, update the number input value
-                if slider_was_moved:
-                    st.session_state[number_input_key] = float(slider_value)
-                    current_val = float(slider_value)
-                
-                # Number input for precise/external range values (allows any value, no min/max constraints)
-                # This is the primary control - it can accept values outside the slider range
-                manual_value = st.number_input(
-                    f"{param_name}",
-                    step=float((max_val - min_val) / 200) if (max_val - min_val) > 0 else 0.01,
-                    format="%.6f",
-                    key=number_input_key,
-                    help=f"Enter value manually. Can be outside suggested range [{min_val:.4f}, {max_val:.4f}]. This is the primary control - slider above is for quick adjustment only."
-                )
-                
-                # Number input is always authoritative (can be outside slider range)
-                # Update session state if it changed
-                if abs(manual_value - current_val) > 1e-6:
-                    st.session_state[number_input_key] = float(manual_value)
-                
-                # Use manual value for parameters (allows values outside slider range)
-                params_dict[param_name] = float(manual_value)
-    
-    # Convert slider values to parameter tuple
-    param_values = tuple(params_dict.values())
-    
-    # Plot inverse CDF with manual parameters
-    st.subheader("Interactive Distribution Fit")
-    
-    # Plot options
-    with st.expander("Plot Options", expanded=False):
-        col_opt1, col_opt2, col_opt3 = st.columns(3)
-        with col_opt1:
-            use_auto_x_manual = st.checkbox("Auto x-axis range", value=True, key="auto_x_manual")
-            if not use_auto_x_manual:
-                data_min = float(np.min(data))
-                data_max = float(np.max(data))
-                x_min_manual = st.number_input("X-axis Min", value=data_min, key="x_min_manual")
-                x_max_manual = st.number_input("X-axis Max", value=data_max, key="x_max_manual")
-            else:
-                x_min_manual = None
-                x_max_manual = None
-        with col_opt2:
-            n_bins_manual = st.number_input("Number of bins", min_value=1, value=100, step=1, key="n_bins_manual")
-        with col_opt3:
-            log_scale_manual = st.checkbox("Log scale (x-axis)", value=False, key="manual_fit_log")
-    
-    # Create interactive Plotly plot for manual fit with hover
-    try:
-        sorted_data_manual = np.sort(data)
-        if x_min_manual is None:
-            x_min_manual = sorted_data_manual[0]
-        if x_max_manual is None:
-            x_max_manual = sorted_data_manual[-1]
-        if log_scale_manual:
-            log_start = log_axis_start(sorted_data_manual, x_min_manual)
-            if log_start is None or log_start >= x_max_manual:
-                st.warning("A log scale needs positive values. Showing a linear axis.")
-                log_scale_manual = False
-            else:
-                x_min_manual = log_start
-        
-        # Calculate histogram
-        empirical_y_manual = 1 - np.arange(1, len(sorted_data_manual) + 1) / len(sorted_data_manual)
-        max_cdf_val_manual = np.max(empirical_y_manual)
-        
-        n_bins_actual_manual = max(n_bins_manual, 1)
-        hist_counts_manual, hist_bins_manual = np.histogram(data, bins=n_bins_actual_manual, 
-                                                            density=True, range=(x_min_manual, x_max_manual))
-        hist_centers_manual = (hist_bins_manual[:-1] + hist_bins_manual[1:]) / 2
-        max_hist_val_manual = np.max(hist_counts_manual) if len(hist_counts_manual) > 0 else 1
-        
-        # Scale histogram
-        if max_hist_val_manual > 0:
-            hist_scaled_manual = hist_counts_manual / max_hist_val_manual * max_cdf_val_manual * 0.5
-        
-        x_plot_manual = (np.geomspace if log_scale_manual else np.linspace)(x_min_manual, x_max_manual, 500)
-        model_y_manual = 1 - selected_dist.cdf(x_plot_manual, *param_values)
-        percentile_manual = (1 - model_y_manual) * 100
-        
-        hover_text_manual = [f'<b>{selected_dist_name}</b><br>Value: {x:.4f}<br>Percentile: {p:.2f}%' 
-                            for x, p in zip(x_plot_manual, percentile_manual)]
-        
-        # Create subplot with secondary y-axis
-        fig_plotly_manual = make_subplots(specs=[[{"secondary_y": True}]])
-        
-        # Get seaborn color
-        sns_color_manual = sns.color_palette("husl", 6)[0]
-        color_hex_manual = f'#{int(sns_color_manual[0]*255):02x}{int(sns_color_manual[1]*255):02x}{int(sns_color_manual[2]*255):02x}'
-        
-        # Add PDF FIRST (so it appears in the back) on secondary y-axis
-        try:
-            pdf_y_manual = selected_dist.pdf(x_plot_manual, *param_values)
-            max_pdf_val_manual = np.max(pdf_y_manual)
-            if max_pdf_val_manual > 0:
-                pdf_scaled_manual = pdf_y_manual / max_pdf_val_manual * max_cdf_val_manual * 0.5
-                
-                # Convert hex color to rgba for transparent fill
-                hex_color_manual = color_hex_manual.lstrip('#')
-                r_manual = int(hex_color_manual[0:2], 16)
-                g_manual = int(hex_color_manual[2:4], 16)
-                b_manual = int(hex_color_manual[4:6], 16)
-                fill_color_rgba_manual = f'rgba({r_manual}, {g_manual}, {b_manual}, 0.25)'  # Visible transparent fill
-                line_color_rgba_manual = f'rgba({r_manual}, {g_manual}, {b_manual}, 0.4)'  # Visible transparent line
-                
-                fig_plotly_manual.add_trace(
-                    go.Scatter(
-                        x=x_plot_manual,
-                        y=pdf_scaled_manual,
-                        mode='lines',
-                        name=f'{selected_dist_name} (PDF, density)',
-                        line=dict(color=line_color_rgba_manual, dash='dash', width=1.5),
-                        fill='tozeroy',
-                        fillcolor=fill_color_rgba_manual,
-                        yaxis='y2',
-                        showlegend=True,
-                        legendrank=100  # Push to bottom of legend
-                    ),
-                    secondary_y=True
-                )
-        except Exception:
-            pass
-        
-        # Plot histogram on secondary y-axis (after PDF, but still in back)
-        if max_hist_val_manual > 0 and len(hist_centers_manual) > 0:
-            bin_width_manual = hist_bins_manual[1] - hist_bins_manual[0] if len(hist_bins_manual) > 1 else (x_max_manual - x_min_manual) / n_bins_actual_manual
-            fig_plotly_manual.add_trace(
-                go.Bar(
-                    x=hist_centers_manual,
-                    y=hist_scaled_manual,
-                    width=bin_width_manual * 0.9,
-                    name='Empirical Histogram (density)',
-                    marker_color='coral',
-                    opacity=0.4,
-                    yaxis='y2',
-                    showlegend=True
-                ),
-                secondary_y=True
+            col_rank, col_number = st.columns(2)
+            rank_by = col_rank.radio(
+                "Rank by", ["AICc", "KS statistic"], horizontal=True, key="rank_by",
+                help="AICc allows for the number of parameters. The KS statistic does not, so it favours flexible distributions."
             )
-        
-        # Empirical data (after density functions)
-        mask_manual = (sorted_data_manual >= x_min_manual) & (sorted_data_manual <= x_max_manual)
-        plot_data_manual = sorted_data_manual[mask_manual]
-        plot_y_manual = empirical_y_manual[mask_manual]
-        
-        fig_plotly_manual.add_trace(
-            go.Scatter(
-                x=plot_data_manual,
-                y=plot_y_manual,
-                mode='markers',
-                name='Empirical Data',
-                marker=dict(color='red', size=6, opacity=0.7),
-                hovertemplate='<b>Value:</b> %{x:.4f}<br><b>Percentile:</b> %{y:.4%}<extra></extra>'
-            ),
-            secondary_y=False
-        )
-        
-        # Fitted curve - plot last (so it's in front)
-        fig_plotly_manual.add_trace(
-            go.Scatter(
-                x=x_plot_manual,
-                y=model_y_manual,
-                mode='lines',
-                name=f'{selected_dist_name} (1 - CDF)',
-                line=dict(color=color_hex_manual, width=2),
-                hovertemplate='<b>%{text}</b><extra></extra>',
-                text=hover_text_manual
-            ),
-            secondary_y=False
-        )
-        
-        # Add vertical lines for P10, P50, P90 (not in legend)
-        try:
-            p10_val_manual = selected_dist.ppf(0.10, *param_values)
-            p50_val_manual = selected_dist.ppf(0.50, *param_values)
-            p90_val_manual = selected_dist.ppf(0.90, *param_values)
-            
-            fig_plotly_manual.add_vline(x=p10_val_manual, line_dash="dot", line_color=color_hex_manual, 
-                                        line_width=2, opacity=0.6, annotation_text="P10",
-                                        annotation_position="top", showlegend=False)
-            fig_plotly_manual.add_vline(x=p50_val_manual, line_dash="dash", line_color=color_hex_manual, 
-                                        line_width=2.5, opacity=0.7, annotation_text="P50",
-                                        annotation_position="top", showlegend=False)
-            fig_plotly_manual.add_vline(x=p90_val_manual, line_dash="dot", line_color=color_hex_manual, 
-                                        line_width=2, opacity=0.6, annotation_text="P90",
-                                        annotation_position="top", showlegend=False)
-        except Exception:
-            pass
-        
-        # Calculate max density for y2 axis
-        max_density_val_manual = max(hist_scaled_manual) if max_hist_val_manual > 0 and len(hist_scaled_manual) > 0 else 0
-        try:
-            if max_pdf_val_manual > 0:
-                max_density_val_manual = max(max_density_val_manual, np.max(pdf_scaled_manual))
-        except:
-            pass
-        
-        # Update axes
-        fig_plotly_manual.update_xaxes(title_text="Value", range=[x_min_manual, x_max_manual])
-        fig_plotly_manual.update_yaxes(title_text="1 - Cumulative Probability", secondary_y=False)
-        if max_density_val_manual > 0:
-            fig_plotly_manual.update_yaxes(title_text="Density (scaled)", 
-                                          range=[0, max_density_val_manual * 1.5], secondary_y=True)
-        
-        fig_plotly_manual.update_layout(
-            title='Interactive Distribution Fit - Cumulative View',
-            hovermode='closest',
-            width=900,
-            height=500,
-            showlegend=True
-        )
-        
-        if log_scale_manual:
-            set_log_x_axis(fig_plotly_manual, x_min_manual, x_max_manual)
-        
-        st.plotly_chart(fig_plotly_manual, width="stretch")
-    except Exception as e:
-        st.warning(f"Could not create interactive plot: {e}")
-    
-    # Calculate KS statistic and distribution statistics for manual fit
-    st.subheader("Fit Statistics")
-    
-    # Goodness of Fit metrics
-    st.markdown("**Goodness of Fit:**")
-    col_gof1, col_gof2, col_gof3, col_gof4 = st.columns(4)
-    
-    try:
-        ks_stat_manual, p_value_manual = stats.kstest(
-            data, 
-            lambda x: selected_dist.cdf(x, *param_values)
-        )
-        
-        # KS statistic with interpretation
-        ks_label, ks_description = interpret_ks_statistic(ks_stat_manual)
-        with col_gof1:
-            st.markdown(f'<div class="big-label">KS Statistic</div><div class="big-value">{ks_stat_manual:.6f}</div>', unsafe_allow_html=True)
-            st.caption(ks_label)
-            st.caption(ks_description)
-        
-        # P-value with interpretation
-        p_label, p_description = interpret_p_value(p_value_manual)
-        with col_gof2:
-            st.markdown(f'<div class="big-label">P-value</div><div class="big-value">{p_value_manual:.6f}</div>', unsafe_allow_html=True)
-            st.caption(p_label)
-            st.caption(p_description)
-        
-        # Calculate AIC for manual fit
-        try:
-            log_likelihood = np.sum(selected_dist.logpdf(data, *param_values))
-            k = len(param_values)
-            aic_manual = 2 * k - 2 * log_likelihood
-            aic_label, aic_description = interpret_aic(aic_manual)
-            with col_gof3:
-                st.markdown(f'<div class="big-label">AIC</div><div class="big-value">{aic_manual:.2f}</div>', unsafe_allow_html=True)
-                st.caption(aic_label)
-                st.caption(aic_description)
-        except:
-            with col_gof3:
-                st.markdown(f'<div class="big-label">AIC</div><div class="big-value">N/A</div>', unsafe_allow_html=True)
-        
-        # Placeholder for Chi-square (could be calculated if needed)
-        with col_gof4:
-            st.markdown(f'<div class="big-label">Chi-square</div><div class="big-value">N/A</div>', unsafe_allow_html=True)
-            st.caption("Not calculated for manual fit")
-        
-    except Exception as e:
-        st.warning(f"Could not calculate goodness-of-fit statistics: {e}")
-    
-    # Distribution Parameters
-    st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown("**Distribution Parameters:**")
-    col_param1, col_param2, col_param3 = st.columns(3)
-    
-    try:
-        dist_stats = calculate_distribution_statistics(selected_dist, param_values)
-        if dist_stats:
-            with col_param1:
-                st.markdown(f'<div class="big-label">Mean</div><div class="big-value">{dist_stats["Mean"]:.4f}</div>', unsafe_allow_html=True)
-                st.markdown("<br>", unsafe_allow_html=True)
-                if not np.isnan(dist_stats['Mode']):
-                    st.markdown(f'<div class="big-label">Mode</div><div class="big-value">{dist_stats["Mode"]:.4f}</div>', unsafe_allow_html=True)
-            
-            with col_param2:
-                st.markdown(f'<div class="big-label">P10</div><div class="big-value">{dist_stats["P10"]:.4f}</div>', unsafe_allow_html=True)
-                st.markdown("<br>", unsafe_allow_html=True)
-                st.markdown(f'<div class="big-label">P50 (Median)</div><div class="big-value">{dist_stats["P50"]:.4f}</div>', unsafe_allow_html=True)
-                st.markdown("<br>", unsafe_allow_html=True)
-                st.markdown(f'<div class="big-label">P90</div><div class="big-value">{dist_stats["P90"]:.4f}</div>', unsafe_allow_html=True)
-            
-            with col_param3:
-                if np.isfinite(dist_stats['Min']):
-                    st.markdown(f'<div class="big-label">Min</div><div class="big-value">{dist_stats["Min"]:.4f}</div>', unsafe_allow_html=True)
-                else:
-                    st.markdown(f'<div class="big-label">Min</div><div class="big-value">-∞</div>', unsafe_allow_html=True)
-                st.markdown("<br>", unsafe_allow_html=True)
-                if np.isfinite(dist_stats['Max']):
-                    st.markdown(f'<div class="big-label">Max</div><div class="big-value">{dist_stats["Max"]:.4f}</div>', unsafe_allow_html=True)
-                else:
-                    st.markdown(f'<div class="big-label">Max</div><div class="big-value">+∞</div>', unsafe_allow_html=True)
+            max_shown = min(MAX_CURVES, len(results))
+            shown = col_number.number_input("Curves in the plot", min_value=1, max_value=max_shown,
+                                            value=min(3, max_shown), step=1, key="num_curves")
+            results = sort_results(results, rank_by)
+            # Two curves in one plot must not share a colour
+            curves, taken = [], set()
+            for result in results[:shown]:
+                index = result['color_index']
+                if index in taken:
+                    index = next(i for i in range(MAX_CURVES) if i not in taken)
+                taken.add(index)
+                curves.append({**result, 'color_index': index})
+            best = results[0]
+            boot = uncertainty(data, best['name'], best['params']) if show_uncertainty else None
+            st.plotly_chart(plot_fits(data, curves, view, f"Best fit: {best['name']}", boot),
+                            width="stretch", key="fit_plot")
+
+            q10, q50, q90 = (percentile_q(p, p10_is_high) for p in (10, 50, 90))
+            tied = [r for r in results if r['delta'] < 2]
+            if len(tied) > 1:
+                spread = []
+                for label, q in (("P10", q10), ("P50", q50), ("P90", q90)):
+                    values = [r['dist_func'].ppf(q, *r['params']) for r in tied]
+                    spread.append(f"{label} {format_number(min(values))} to {format_number(max(values))}")
+                st.info(f"**{len(tied)} distributions fit practically equally well** (ΔAICc below 2), so the data cannot "
+                        f"tell them apart. Across them: {', '.join(spread)}.")
+
+            st.subheader(f"All fits, ranked by {rank_by}")
+            table = pd.DataFrame([{
+                'Rank': i,
+                'Distribution': r['name'],
+                'ΔAICc': r['delta'],
+                'Weight': 100 * r['weight'],
+                'KS': r['ks_stat'],
+                'Anderson-Darling': r['ad_stat'],
+                'Chi-square p': r['chi2_pvalue'],
+                'P10': r['dist_func'].ppf(q10, *r['params']),
+                'P50': r['dist_func'].ppf(q50, *r['params']),
+                'P90': r['dist_func'].ppf(q90, *r['params']),
+                'Parameters': format_params(r['name'], r['params']),
+            } for i, r in enumerate(results, 1)])
+            st.dataframe(table, hide_index=True, width="stretch", column_config={
+                'Distribution': st.column_config.TextColumn(width=210),
+                'ΔAICc': st.column_config.NumberColumn(format="%.1f", help="AICc above the best fit. Below 2 is practically tied; above 10 is much worse."),
+                'Weight': st.column_config.NumberColumn(format="%.0f%%", help="Relative support among the fitted distributions. Not the probability that the distribution is true."),
+                'KS': st.column_config.NumberColumn(format="%.4f", help="Largest gap between the data and the fitted cumulative curve"),
+                'Anderson-Darling': st.column_config.NumberColumn(format="%.3f", help="Lower is better, with more weight on the tails"),
+                'Chi-square p': st.column_config.NumberColumn(format="%.3f", help="Below 0.05 indicates a poor fit. Empty when there are too few values."),
+                **{p: st.column_config.NumberColumn(format="%.5g") for p in ('P10', 'P50', 'P90')},
+            })
+            st.caption("Open **Fit details** for uncertainty ranges, diagnostic plots and formulas.")
+
+    with tab_details:
+        if not results:
+            st.info("Fit the distributions first, in the **Fit and compare** tab.")
         else:
-            st.info("Could not calculate distribution statistics")
-    except Exception as e:
-        st.warning(f"Could not calculate distribution statistics: {e}")
-    
+            chosen = st.selectbox("Distribution", [r['name'] for r in results], key="detail_distribution")
+            result = next(r for r in results if r['name'] == chosen)
+            dist_func, params = result['dist_func'], result['params']
+            boot = uncertainty(data, chosen, params) if show_uncertainty else None
+
+            st.subheader("Percentiles")
+            rows = []
+            for p in (1, 5, 10, 25, 50, 75, 90, 95, 99):
+                q = percentile_q(p, p10_is_high)
+                row = {'Percentile': f"P{p}", 'Data': np.percentile(data, 100 * q), 'Fit': dist_func.ppf(q, *params)}
+                if boot is not None:
+                    row['Range low'], row['Range high'] = quantile_range(dist_func, boot, q)
+                rows.append(row)
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
+                c: st.column_config.NumberColumn(format="%.5g") for c in ('Data', 'Fit', 'Range low', 'Range high')})
+            if boot is not None:
+                st.caption("Approximate 90% range from 199 refitted simulations. It covers sampling uncertainty only: it assumes "
+                           f"the {chosen} distribution is right. With few values and three or more parameters it can be too narrow.")
+            elif show_uncertainty:
+                st.warning("The uncertainty range is not available: too many simulated samples could not be refitted.")
+
+            st.subheader("Goodness of fit")
+            ks_label, ks_desc = interpret_ks_statistic(result['ks_stat'])
+            if boot is not None:
+                p_value, (p_label, p_desc) = boot['p_value'], interpret_corrected_p_value(boot['p_value'])
+                p_title = "KS p-value (corrected)"
+            else:
+                p_value, (p_label, p_desc) = result['p_value'], interpret_p_value(result['p_value'])
+                p_title = "KS p-value (uncorrected)"
+            show_metrics([
+                ("KS statistic", f"{result['ks_stat']:.4f}"),
+                (p_title, f"{p_value:.3f}"),
+                ("ΔAICc", f"{result['delta']:.1f}"),
+                ("AICc", f"{result['aicc']:.1f}"),
+                ("Anderson-Darling", "N/A" if np.isnan(result['ad_stat']) else f"{result['ad_stat']:.3f}"),
+                ("Chi-square p", "N/A" if np.isnan(result['chi2_pvalue']) else f"{result['chi2_pvalue']:.3f}"),
+                ("Mean", format_number(dist_func.mean(*params))),
+                ("Mode", format_number(distribution_mode(dist_func, params))),
+            ])
+            st.caption(f"**KS statistic, {ks_label.lower()}**: {ks_desc}")
+            st.caption(f"**P-value, {p_label.lower()}**: {p_desc}")
+            st.write(f"**Parameters:** {format_params(chosen, params)}")
+
+            st.subheader("Diagnostic plots")
+            diag_cols = [*st.columns(2), *st.columns(2)]
+            for diag_col, kind in zip(diag_cols, DIAGNOSTIC_PLOTS):
+                with diag_col:
+                    png = diagnostic_png(kind, data, chosen, params)
+                    if png:
+                        st.image(png, width="stretch")
+                    else:
+                        st.info(f"{kind} not available")
+            st.caption("**Q-Q**: points should follow the line and stay mostly inside the band; the ends show the tails. "
+                       "**P-P**: the same for probabilities, more sensitive in the middle. "
+                       "**CDF difference**: should wander around zero without a clear pattern.")
+
+            st.subheader("Density formula")
+            formula_col1, formula_col2 = st.columns(2)
+            with formula_col1:
+                st.write("**Formula:**")
+                st.markdown(get_distribution_formula(chosen, params, 'latex'))
+            with formula_col2:
+                st.write("**Excel:**")
+                st.code(get_distribution_formula(chosen, params, 'excel'), language=None, wrap_lines=True)
+                st.caption("Replace x with a cell reference such as A1. The formula includes the fitted location and scale.")
+
+    with tab_manual:
+        dist_names = [d['name'] for d in DISTRIBUTIONS]
+        selected_dist_name = st.selectbox("Select Distribution:", dist_names, key="manual_distribution")
+        selected_dist = next(d['func'] for d in DISTRIBUTIONS if d['name'] == selected_dist_name)
+        param_names = get_param_names(selected_dist_name)
+        bounds = get_default_bounds(selected_dist_name, data)
+        fitted_params = best_params(data, selected_dist_name)
+        st.caption("Starts from the best fit. Drag a slider, or type a value to go outside its range.")
+
+        def reset_manual(dist_name=selected_dist_name):
+            for key in list(st.session_state.keys()):
+                if key.startswith((f"slider_{dist_name}_", f"number_{dist_name}_")):
+                    del st.session_state[key]
+
+        def slider_moved(slider_key, number_key):
+            st.session_state[number_key] = st.session_state[slider_key]
+
+        def number_typed(slider_key, number_key, low, high):
+            st.session_state[slider_key] = min(max(st.session_state[number_key], low), high)
+
+        param_values = []
+        for idx, (col, param_name) in enumerate(zip(st.columns(len(param_names)), param_names)):
+            low, high = (float(b) for b in bounds[param_name])
+            start = (low + high) / 2 if fitted_params is None else float(fitted_params[idx])
+            if not low <= start <= high:
+                # Widen the slider so that the best fit is on it
+                low, high = min(low, start - 0.5 * abs(start)), max(high, start + 0.5 * abs(start))
+            slider_key = f"slider_{selected_dist_name}_{param_name}"
+            number_key = f"number_{selected_dist_name}_{param_name}"
+            for key in (slider_key, number_key):
+                if key not in st.session_state:
+                    st.session_state[key] = start
+            with col:
+                st.slider(f"{param_name} (slider)", min_value=low, max_value=high, step=(high - low) / 1000, key=slider_key,
+                          on_change=slider_moved, args=(slider_key, number_key))
+                param_values.append(float(st.number_input(
+                    param_name, step=(high - low) / 200, format="%.6g" if abs(start) >= 1e6 else "%.6f", key=number_key,
+                    on_change=number_typed, args=(slider_key, number_key, low, high))))
+        param_values = tuple(param_values)
+        st.button("Reset to best fit", on_click=reset_manual)
+
+        if not np.all(np.isfinite(selected_dist.cdf(data, *param_values))):
+            st.warning("These parameters are not valid for this distribution. The scale and most shape parameters must be positive.")
+        else:
+            manual_fit = dict(name=selected_dist_name, dist_func=selected_dist, params=param_values, color_index=0)
+            st.plotly_chart(plot_fits(data, [manual_fit], view, f"Manual fit: {selected_dist_name}"), width="stretch", key="manual_plot")
+            ks_manual, p_manual = stats.kstest(data, lambda x: selected_dist.cdf(x, *param_values))
+            aicc_manual = aicc(data, selected_dist, param_values)
+            show_metrics([
+                ("KS statistic", f"{ks_manual:.4f}"),
+                ("KS p-value (uncorrected)", f"{p_manual:.3f}"),
+                ("AICc", f"{aicc_manual:.1f}" if np.isfinite(aicc_manual) else "N/A"),
+                ("Mean", format_number(selected_dist.mean(*param_values))),
+                *[(f"P{p}", format_number(selected_dist.ppf(percentile_q(p, p10_is_high), *param_values))) for p in (10, 50, 90)],
+                ("Mode", format_number(distribution_mode(selected_dist, param_values))),
+            ])
+            if not np.isfinite(aicc_manual):
+                st.warning("Some of your data lies outside this distribution, so it has zero probability. AICc is not available.")
+            st.caption("**{}** (KS): {}".format(*interpret_ks_statistic(ks_manual)))
+            st.caption("**{}** (p-value): {}".format(*interpret_p_value(p_manual)))
+
+    with tab_export:
+        if not results:
+            st.info("Fit the distributions first, in the **Fit and compare** tab.")
+        elif not OPENPYXL_AVAILABLE:
+            st.warning("Excel export requires openpyxl. Install with: pip install openpyxl")
+        else:
+            st.write("The report contains the data, statistics, fitted curves, percentiles, formulas and charts.")
+            num_export = st.number_input("Distributions to include", min_value=1, max_value=len(results),
+                                         value=min(10, len(results)), step=1, key="num_export")
+            ranges = {}
+            if show_uncertainty:
+                for name in dict.fromkeys([results[0]['name'], chosen]):
+                    fit = next(r for r in results if r['name'] == name)
+                    boot = uncertainty(data, name, fit['params'])
+                    if boot is not None:
+                        ranges[name] = boot
+                if ranges:
+                    st.caption(f"Uncertainty ranges are included for: {', '.join(ranges)}. Pick another distribution under **Fit details** to include it.")
+            # The file is built on click. The defaults keep the values shown now.
+            st.download_button(
+                label="Download Excel Report (BETA)",
+                data=lambda data=data, results=results, stats_dict=stats_dict, n=int(num_export), high=p10_is_high, ranges=ranges:
+                    create_excel_export(data, results, stats_dict, num_distributions=n, p10_is_high=high, ranges=ranges),
+                file_name=f"FitFitFitter_Report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary"
+            )
+            st.caption("The export is in beta: charts may not display correctly in all Excel versions.")
 else:
-    st.info("Please input data using the sidebar to begin analysis.")
-    
-    # Show example
-    with st.expander("Example Data Format"):
-        st.code("""
-# CSV format (one value per line):
+    with tab_data:
+        st.info("Please input data using the sidebar to begin analysis.")
+        with st.expander("Example Data Format"):
+            st.code("""
+# One value per line (choose Tabular when pasting):
 69.12
 24.77
 18.15
-6.82
-...
 
 # Or comma-separated:
-69.12, 24.77, 18.15, 6.82, 80.28, 1.76, ...
-        """)
-
+69.12, 24.77, 18.15, 6.82, 80.28, 1.76
+            """)
+    for tab in (tab_fit, tab_details, tab_manual, tab_export):
+        with tab:
+            st.info("Add data in the sidebar first.")

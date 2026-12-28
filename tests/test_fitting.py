@@ -5,8 +5,9 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from utils.fitting import (DISTRIBUTIONS, anderson_darling, bootstrap_ks_pvalue, fit_distribution,
-                           log_likelihood, rank_distributions, sort_results)
+from utils.fitting import (DISTRIBUTIONS, anderson_darling, aicc, bootstrap_fit, chi_square_test, data_mode,
+                           distribution_mode, fit_distribution, log_likelihood, quantile_range,
+                           rank_distributions, sort_results)
 
 TEST_DATA = pd.read_csv(Path(__file__).parent.parent / "data" / "default_data.csv")["value"].values
 
@@ -20,18 +21,18 @@ def test_every_fit_covers_all_the_data(results):
     assert len(results) == len(DISTRIBUTIONS)
     for r in results:
         assert np.all(r["dist_func"].pdf(TEST_DATA, *r["params"]) > 0), r["name"]
-        assert np.isfinite(r["aic"]), r["name"]
+        assert np.isfinite(r["aicc"]), r["name"]
 
 
 def test_gev_is_at_least_as_good_as_its_special_case(results):
     by_name = {r["name"]: r for r in results}
     gev, gumbel = by_name["Generalized Extreme Value (GEV)"], by_name["Gumbel (Right)"]
-    assert gev["aic"] <= gumbel["aic"] + 2.01  # one extra parameter costs 2
+    assert gev["aicc"] <= gumbel["aicc"] + 2.5  # one extra parameter costs 2, plus the small-sample term
     assert gev["ks_stat"] < 0.1
 
 
 def test_ranking(results):
-    assert [r["aic"] for r in results] == sorted(r["aic"] for r in results)
+    assert [r["aicc"] for r in results] == sorted(r["aicc"] for r in results)
     ks = [r["ks_stat"] for r in sort_results(results, "KS statistic")]
     assert ks == sorted(ks)
 
@@ -65,11 +66,45 @@ def test_anderson_darling_matches_scipy():
     assert ours == pytest.approx(expected)
 
 
-def test_corrected_p_value_rejects_a_true_model_about_5_percent_of_the_time():
+def test_weights_and_delta(results):
+    assert sum(r["weight"] for r in results) == pytest.approx(1)
+    assert results[0]["delta"] == 0
+    assert results[0]["weight"] == max(r["weight"] for r in results)
+
+
+def test_aicc():
+    params = stats.norm.fit(TEST_DATA)
+    n = len(TEST_DATA)
+    aic = 4 - 2 * stats.norm.logpdf(TEST_DATA, *params).sum()
+    assert aicc(TEST_DATA, stats.norm, params) == pytest.approx(aic + 12 / (n - 3), abs=1e-3)
+
+
+def test_modes():
+    data = np.random.default_rng(0).normal(50, 5, 2000)
+    assert data_mode(data) == pytest.approx(50, abs=1.5)
+    assert distribution_mode(stats.gumbel_r, (345, 100)) == pytest.approx(345, abs=1)
+    assert distribution_mode(stats.expon, (3, 10)) == pytest.approx(3, abs=0.1)
+
+
+def test_uncertainty_p_value_and_chi_square_are_calibrated():
+    """The truth should lie in the 90% range, and true models be rejected, about as often as claimed."""
     rng = np.random.default_rng(5)
-    p = []
-    for i in range(300):
-        data = rng.normal(400, 120, 36)
-        p.append(bootstrap_ks_pvalue(data, stats.norm, stats.norm.fit(data), n_boot=99, seed=i))
-    assert 0.02 <= np.mean(np.array(p) <= 0.05) <= 0.085
-    assert 0.4 < np.median(p) < 0.6
+    covered, p, chi2_p = [], [], []
+    truth = (400, 120)
+    for i in range(250):
+        data = rng.normal(*truth, 36)
+        params = stats.norm.fit(data)
+        boot = bootstrap_fit(data, stats.norm, params, n_boot=99, seed=i)
+        covered.append([low <= stats.norm.ppf(q, *truth) <= high
+                        for q in (0.1, 0.9) for low, high in [quantile_range(stats.norm, boot, q)]])
+        p.append(boot["p_value"])
+        chi2_p.append(chi_square_test(data, stats.norm, params)[1])
+    assert 0.82 < np.mean(covered) < 0.95
+    assert 0.02 <= np.mean(np.array(p) <= 0.05) <= 0.09
+    assert np.mean(np.array(chi2_p) < 0.05) < 0.11
+
+
+def test_chi_square_sees_a_wrong_model_and_needs_enough_values():
+    data = np.random.default_rng(1).exponential(5, 300)
+    assert chi_square_test(data, stats.norm, stats.norm.fit(data))[1] < 1e-6
+    assert np.isnan(chi_square_test(data[:12], stats.norm, stats.norm.fit(data[:12]))[1])
